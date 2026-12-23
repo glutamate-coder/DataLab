@@ -59,6 +59,7 @@ def test_source_checkout_rebuilds_without_git_node_modules_or_private_examples(f
         "runtime/.venv/python.exe",
         "examples/grunfeld.zip",
         "examples/bearing.zip",
+        "docs/demo/unreviewed.gif",
         "examples/client.zip",
         "secret.pem",
     ):
@@ -122,6 +123,10 @@ def test_closed_members_and_versions(files):
             source.validate({**files, invalid: b"private"})
     with pytest.raises(ValueError, match="CC0"):
         source.validate({**files, "examples/flights.zip": files["examples/penguins.zip"]})
+    for demo in source.DEMOS:
+        assert f"]({demo})".encode() in files["README.md"]
+        with pytest.raises(ValueError, match="动图"):
+            source.validate({**files, demo: files[demo] + b"changed"})
     with pytest.raises(ValueError, match="MIT"):
         source.validate({**files, "LICENSE": b"Pending"})
     with pytest.raises(ValueError, match="LICENSE"):

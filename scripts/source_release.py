@@ -18,10 +18,14 @@ DEFAULT_OUT = ROOT / ".local" / "source-releases"
 MANIFEST = "SOURCE-MANIFEST.json"
 MAX_BYTES = 128 * 1024 * 1024
 MIT_SHA = "a98cce9b24efddf8ea26921791ee1cd21d97faa2d9365125569affdd2102c431"
-# These complete, reviewed archives are the only exceptions to the UTF-8 text rule.
+# Binary inputs must match individually reviewed files, including README media.
 EXAMPLES = {
     "examples/penguins.zip": "5ac778413cf1dfab9d4c4a83aadf993b908deb49c2b0ab0927f45bc3dea18577",
     "examples/flights.zip": "58b48354ef74bb988a7f35ef8d44a12cf5490d427aa9e479ad4eede486a2bee9",
+}
+DEMOS = {
+    "docs/demo/history-tree.gif": "9730c3ee983bb9bf1ff6cfdc17dafca41b23c755de3b3cb980226a830ed03407",
+    "docs/demo/editable-workflow.gif": "2c496f014f3fa08ec74f0e67c7cfc2910847f4ebe22331fd2ce02ed5069f954e",
 }
 
 
@@ -47,9 +51,10 @@ REQUIRED = frozenset(
         "scripts/installer.nsi",
         "examples/README.md",
         *EXAMPLES,
+        *DEMOS,
         *_names(
             "docs",
-            "source-release privacy windows-quickstart windows-release windows-installer preview-trial product-acceptance real-model-evaluation",
+            "guide source-release privacy windows-quickstart windows-release windows-installer preview-trial product-acceptance real-model-evaluation",
             ".md",
         ),
         *_names("scripts", "check_first_start check_release installer launch release source_release", ".py"),
@@ -145,7 +150,7 @@ def read_input(root, name):
     if info.st_size > MAX_BYTES:
         raise ValueError(f"源码文件异常过大 {name}")
     data = path.read_bytes()
-    if name not in EXAMPLES:
+    if name not in EXAMPLES and name not in DEMOS:
         # The same Git checkout must reproduce the same bytes under either autocrlf policy.
         data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         if name.endswith(".cmd"):
@@ -225,6 +230,10 @@ def validate(files):
         if name in EXAMPLES:
             if digest(data) != EXAMPLES[name]:
                 raise ValueError(f"示例与已审核的 CC0 文件不符 {name}")
+            continue
+        if name in DEMOS:
+            if digest(data) != DEMOS[name]:
+                raise ValueError(f"动图与已审核的演示不符 {name}")
             continue
         try:
             text = data.decode("utf-8-sig")

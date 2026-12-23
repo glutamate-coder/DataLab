@@ -4,7 +4,7 @@ DataLab 的应用源码采用 [MIT 许可证](LICENSE)。当前目标是让使�
 
 ## 从源码开始
 
-在 Windows 11 x64 上准备 uv、Node.js 和 npm。使用本机可写的短目录，按 [README 的开发与验证](README.md#开发与验证) 安装锁定依赖并构建界面。使用临时项目验证。源码与用户项目请放在不同目录。
+在 Windows 11 x64 上准备 uv、Node.js 和 npm。使用本机可写的短目录，按 [开发与验证](docs/guide.md#开发与验证) 安装锁定依赖并构建界面。使用临时项目验证。源码与用户项目请放在不同目录。
 
 - 界面在 ui/src，桌面调用经 lab/desktop.py 进入项目与任务逻辑。修改界面后必须重建 ui/dist。
 - 数据读取和本机探索分别在 lab/dataio.py、lab/probe.py。模型请求及结构检查主要在 lab/agent.py、lab/contracts.py 和 lab/adaptive.py。

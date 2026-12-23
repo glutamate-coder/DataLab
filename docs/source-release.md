@@ -46,7 +46,8 @@ Get-ChildItem -LiteralPath $out
 
 - 按 `scripts/source_release.py` 中的明确文件清单逐项核对变化。新增模块应先审查内容，再更新清单。检查 [MIT 许可](../LICENSE)、[隐私说明](privacy.md)和[参与开发指南](../CONTRIBUTING.md)。
 - 仅附带两份固定摘要的实测示例，数据源为 [Palmer Penguins](https://allisonhorst.github.io/palmerpenguins/) 和 [nycflights13](https://nycflights13.tidyverse.org/)，均标注 CC0。示例 ZIP 自带对应公开数据、离线回看所需的分析记录、脚本和中间结果。替换任何一个示例都需要重新审核内容、来源及摘要。
-- 不自动收集媒体、用户项目、Git 元数据、环境文件、凭据、运行环境、缓存、开发记录或本地构建目录。文字扫描可发现常见凭据和用户目录痕迹，不能保证识别所有私人信息。请另行检查源文件、测试夹具、文档与示例中的实际内容。
-- 在独立目录按[开发与验证](../README.md#开发与验证)安装依赖并构建前端。桌面应用与计算环境各有一份锁文件。运行涉及本机脚本的测试前，请同时执行根目录的 `uv sync --locked --python 3.12` 和 `uv sync --directory runtime --locked --python 3.12 --link-mode copy`。如果只准备了前者，探索测试会提示“项目环境尚未准备好”。
+- README 仅附带 `docs/demo/` 下两段经审核并固定摘要的操作动图。更新时请逐帧检查可见数据与路径，确认可以公开后再更新 `DEMOS` 清单。
+- 不自动收集其他媒体、用户项目、Git 元数据、环境文件、凭据、运行环境、缓存、开发记录或本地构建目录。文字扫描可发现常见凭据和用户目录痕迹，不能保证识别所有私人信息。请另行检查源文件、测试夹具、文档与示例中的实际内容。
+- 在独立目录按[开发与验证](guide.md#开发与验证)安装依赖并构建前端。桌面应用与计算环境各有一份锁文件。运行涉及本机脚本的测试前，请同时执行根目录的 `uv sync --locked --python 3.12` 和 `uv sync --directory runtime --locked --python 3.12 --link-mode copy`。如果只准备了前者，探索测试会提示“项目环境尚未准备好”。
 - 真实模型测试需要用户自行配置服务，可能产生费用。源码审查和打包都不会执行这些测试。
 - 如需制作可直接启动的 Windows 版本，另见 [Windows 打包核验步骤](windows-release.md)。
