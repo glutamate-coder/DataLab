@@ -1,6 +1,7 @@
 """Installer input, script generation and non-destructive uninstall contract."""
 
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -73,3 +74,28 @@ def test_compiler_cache_fails_closed(tmp_path):
     (tmp_path / "nsis-3.13.zip").write_bytes(b"modified")
     with pytest.raises(ValueError, match="NSIS"):
         installer.compiler(tmp_path, tmp_path, offline=True)
+
+
+def test_nsis_silent_directory_must_be_last_and_unquoted():
+    setup = Path(r"C:\本地 发布\DataLab Setup.exe")
+    home = Path(r"C:\自选 目录\数据工作台")
+    assert installer._install_command(setup) == f'"{setup}" /S'
+    assert installer._install_command(setup, desktop=False) == f'"{setup}" /S /NoDesktop'
+    assert installer._install_command(setup, directory=home) == f'"{setup}" /S /D={home}'
+    assert installer._install_command(setup, directory=home, desktop=False) == (
+        f'"{setup}" /S /NoDesktop /D={home}'
+    )
+
+
+def test_installer_location_and_shortcut_options():
+    script = (installer.ROOT / "scripts/installer.nsi").read_text("utf-8")
+    directory = script.index("!insertmacro MUI_PAGE_DIRECTORY")
+    options = script.index("Page custom ShortcutPage ShortcutLeave")
+    assert directory < options < script.index("!insertmacro MUI_PAGE_INSTFILES")
+    assert "${NSD_CreateCheckbox}" in script
+    assert "StrCpy $WantDesktop ${BST_CHECKED}" in script
+    assert "${NSD_SetState} $DesktopCheck $WantDesktop" in script
+    assert "${NSD_GetState} $DesktopCheck $WantDesktop" in script
+    assert '"/NoDesktop"' in script and "StrCpy $WantDesktop ${BST_UNCHECKED}" in script
+    assert r'"$TEMP\Desktop"' in script and r'"$TEMP\Start Menu"' in script
+    assert r'"$TEMP\DataLab-installer.check"' in script

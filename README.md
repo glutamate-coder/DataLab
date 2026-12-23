@@ -4,15 +4,15 @@ DataLab 是一款适用于 Windows 11 x64 的数据分析工作台。历史树�
 
 每个项目对应一个本机文件夹。浏览示例、检查数据和查看结果不需要账号或模型密钥。使用 AI 时自行选择 OpenAI 兼容服务，填写地址、模型和自己的密钥。DataLab 在本机执行脚本，所选服务可能收取 API 费用。[数据和密钥如何处理](docs/privacy.md) · [参与开发](CONTRIBUTING.md) · [MIT 许可证](LICENSE)
 
-## 选择 0.2.0 版本
+## [下载 DataLab 0.2.1](https://github.com/glutamate-coder/DataLab/releases/tag/v0.2.1)
 
 | 用途 | 文件 | 如何开始 |
 | --- | --- | --- |
-| 在 Windows 上安装 | `DataLab-0.2.0-Setup-win-x64.exe` | 安装到当前用户，从开始菜单打开 DataLab |
-| 在独立目录试用 | `DataLab-0.2.0-preview-cc0-win-x64-*.zip` | 完整解压后双击 `Start DataLab.cmd` |
-| 阅读、修改或自行构建 | `DataLab-0.2.0-source.zip` | 阅读[源码核验说明](docs/source-release.md)与[开发步骤](#开发与验证) |
+| 在 Windows 上安装 | [DataLab-0.2.1-Setup-win-x64.exe](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.1/DataLab-0.2.1-Setup-win-x64.exe) | 选择安装目录和是否创建桌面快捷方式，安装后也可从开始菜单打开 |
+| 在独立目录试用 | [Windows 免安装版 ZIP](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.1/DataLab-0.2.1-preview-cc0-win-x64-e43d8ef770d6.zip) | 完整解压后双击 `Start DataLab.cmd` |
+| 阅读、修改或自行构建 | [DataLab-0.2.1-source.zip](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.1/DataLab-0.2.1-source.zip) | 阅读[源码核验说明](docs/source-release.md)与[开发步骤](#开发与验证) |
 
-安装版和 ZIP 版均未签名。请先核对下载来源和 SHA-256。首次启动需要联网准备 Python 和依赖，并需要 WebView2。详情见[安装、启动和回退](docs/windows-quickstart.md)。
+安装版和 ZIP 版均未签名。请先核对下载来源和 [SHA-256](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.1/SHA256SUMS.txt)。首次启动需要联网准备 Python 和依赖，并需要 WebView2。详情见[安装、启动和回退](docs/windows-quickstart.md)。
 
 首次启动时，首页会显示 **新手指导**。先用「企鹅体重比较」看懂有效样本数和平均值，再用「纽约航班延误」练习核对两张表的关联和缺失值处理。两个项目都附有数据、步骤和结果。可随时跳过指导，或从首页重新打开。参阅[示例操作与数据来源](examples/README.md)。
 

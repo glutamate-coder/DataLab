@@ -127,37 +127,70 @@ def stage(work: Path, archive: Path, manifest: dict) -> dict:
     return hashes
 
 
+def _install_command(setup: Path, *, directory: Path | None = None, desktop=True) -> str:
+    """NSIS consumes the entire unquoted command line after its final /D= option."""
+    args = [str(setup), "/S"]
+    if not desktop:
+        args.append("/NoDesktop")
+    return subprocess.list2cmdline(args) + (f" /D={directory}" if directory is not None else "")
+
+
 def exercise(setup: Path, version: str, hashes: dict) -> None:
-    """Exercise this exact EXE. Test mode redirects shortcuts and skips HKCU changes."""
+    """Run the exact EXE with both shortcuts and install records isolated under TEMP."""
     from win32com.client import Dispatch
 
+    setup = setup.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="DataLab 测试 ") as temp:
         base = Path(temp).resolve()
         (base / "DataLab-installer.check").touch()
-        home = base / "Programs" / "DataLab" / version
-        link = base / "Start Menu" / f"DataLab {version}.lnk"
+        default = base / "Programs" / "DataLab" / version
+        custom = base / "自选 安装位置" / "DataLab 工作台"
+        menu = base / "Start Menu" / f"DataLab {version}.lnk"
+        desktop = base / "Desktop" / menu.name
         env = dict(os.environ, TEMP=str(base), TMP=str(base), DATALAB_INSTALLER_CHECK="1")
         system = Path(os.environ["SystemRoot"]) / "System32"
 
-        def run(*args, check=True):
+        def run(command, check=True):
             return subprocess.run(
-                args, check=check, cwd=base, timeout=90, env=env,
+                command, check=check, cwd=base, timeout=90, env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
 
-        def install():
-            run(setup, "/S")
-            if not link.is_file() or not (home / "Uninstall.exe").is_file():
-                raise RuntimeError("未生成快捷方式或卸载程序")
-            if home.resolve() != home or not home.is_relative_to(base):
-                raise RuntimeError("安装路径异常")
+        def check_link(link, home):
+            if not link.is_file():
+                raise RuntimeError(f"未生成 {link.parent.name} 快捷方式")
             shortcut = Dispatch("WScript.Shell").CreateShortcut(str(link))
             if (
                 Path(shortcut.TargetPath).resolve() != home / "Start DataLab.cmd"
                 or Path(shortcut.WorkingDirectory).resolve() != home
                 or shortcut.Arguments
             ):
-                raise RuntimeError("开始菜单快捷方式未指向正确的启动器")
+                raise RuntimeError(f"{link.parent.name} 快捷方式未指向正确的启动器")
+
+        def check_desktop(expected):
+            actual = desktop.read_bytes() if desktop.exists() else None
+            if actual != expected:
+                raise RuntimeError("桌面快捷方式未按选择保留或清理")
+
+        def install(directory=None, *, with_desktop=True, reject=False):
+            home = directory or default
+            if home.resolve() != home or base not in home.parents:
+                raise RuntimeError("安装路径异常")
+            existing = desktop.read_bytes() if desktop.exists() else None
+            command = _install_command(setup, directory=directory, desktop=with_desktop)
+            result = run(command, check=not reject)
+            if reject:
+                if result.returncode == 0 or menu.exists() or (home / "Uninstall.exe").exists():
+                    raise RuntimeError("未阻止覆盖已有文件或快捷方式")
+                check_desktop(existing)
+                return
+            if home.resolve() != home or not (home / "Uninstall.exe").is_file():
+                raise RuntimeError("安装位置不符或未生成卸载程序")
+            check_link(menu, home)
+            if with_desktop:
+                check_link(desktop, home)
+            else:
+                check_desktop(existing)
             installed = {
                 p.relative_to(home).as_posix(): release.digest(p.read_bytes())
                 for p in home.rglob("*")
@@ -166,43 +199,63 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
             if installed != hashes:
                 raise RuntimeError("安装文件与发布 ZIP 不一致")
 
-        def uninstall():
-            run(home / "Uninstall.exe", "/S")
+        def uninstall(home=default, *, keep_desktop=None):
+            run([home / "Uninstall.exe", "/S"])
             # NSIS runs the uninstaller from a temporary copy.
             for _ in range(200):
-                if not (home / "Uninstall.exe").exists() and not link.exists():
+                if not (home / "Uninstall.exe").exists() and not menu.exists():
+                    check_desktop(keep_desktop)
+                    if any((home / name).exists() for name in hashes):
+                        raise RuntimeError("未清理安装文件")
                     return
                 time.sleep(0.1)
             raise RuntimeError("卸载未完成")
 
-        install()
-        subprocess.run(
-            [system / "cmd.exe", "/d", "/c", "call", "Start DataLab.cmd", "--verify"],
-            check=True, cwd=home, timeout=90, env=env, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        uninstall()
-        home.mkdir(exist_ok=True)
-        install()
-        personal = home / "personal.txt"
+        for directory in (None, custom):
+            location = directory or default
+            install(directory)
+            subprocess.run(
+                [system / "cmd.exe", "/d", "/c", "call", "Start DataLab.cmd", "--verify"],
+                check=True, cwd=location, timeout=90, env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            uninstall(location)
+
+        default.mkdir(parents=True, exist_ok=True)
+        install(with_desktop=False)
+        personal = default / "personal.txt"
         personal.write_text("keep", "ascii")
-        venv = home / ".venv" / "pyvenv.cfg"
+        venv = default / ".venv" / "pyvenv.cfg"
         venv.parent.mkdir()
         venv.write_text("untouched", "ascii")
         uninstall()
-        if run(setup, "/S", check=False).returncode == 0:
-            raise RuntimeError("未阻止向非空目录写入")
+        install(reject=True)
+        # The explicit /D= path must use the same nonempty-folder guard.
+        install(default, reject=True)
         if (
             personal.read_text("ascii") != "keep"
             or venv.read_text("ascii") != "untouched"
-            or any((home / name).exists() for name in hashes)
+            or any((default / name).exists() for name in hashes)
         ):
             raise RuntimeError("卸载未保留个人文件或未清理安装文件")
         saved = base / "retained"
-        if home.resolve() != home or saved.resolve().parent != base:
+        if default.resolve() != default or saved.resolve().parent != base:
             raise RuntimeError("临时测试目录已改变")
-        home.rename(saved)
+        default.rename(saved)
+
+        # A same-name desktop file blocks only installations requesting that link.
+        other = b"user-owned shortcut"
+        desktop.parent.mkdir(exist_ok=True)
+        desktop.write_bytes(other)
+        install(custom, reject=True)
+        install(custom, with_desktop=False)
+        uninstall(custom, keep_desktop=other)
+        desktop.unlink()
+
+        # Replacing an installer-created shortcut transfers ownership to the user.
         install()
-        uninstall()
+        desktop.write_bytes(other)
+        uninstall(keep_desktop=other)
 
 
 def build(archive: Path, expected: str, output: Path, offline: bool = False):
@@ -227,7 +280,7 @@ def build(archive: Path, expected: str, output: Path, offline: bool = False):
         setup = work / f"DataLab-{version}-Setup-win-x64.exe"
         sha = release.digest(setup.read_bytes())
         exercise(setup, version, hashes)
-        print(f"OK  {len(hashes)} files + shortcut, launcher, reinstall, removal, preserved data")
+        print(f"OK  {len(hashes)} files, locations, shortcuts, launcher, reinstall, safe removal")
         output.mkdir(parents=True, exist_ok=True)
         target = output / setup.name
         if not target.exists():

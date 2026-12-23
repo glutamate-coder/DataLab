@@ -72,7 +72,8 @@ def test_cli_build_defaults_to_public_examples_and_separates_internal_outputs(mo
 def test_internal_all_roster_requires_explicit_opt_in():
     app = release.source_files(release.ROOT, "all")
     assert "仅限内部验收" in app["Readme.txt"].decode()
-    assert "DataLab-0.2.0-all" in app["Readme.txt"].decode()
+    version = release.check_versions(release.ROOT, app)
+    assert release.install_directory(version, "all") in app["Readme.txt"].decode()
     for case, sha in release.CASES.items():
         assert release.digest(app[f"examples/{case}.zip"]) == sha
 
@@ -106,7 +107,8 @@ def test_missing_license_still_permits_warned_local_preview(monkeypatch):
 
 def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
     app = release.source_files(release.ROOT)
-    assert release.check_versions(release.ROOT, app) == "0.2.0"
+    version = release.check_versions(release.ROOT, app)
+    assert version == "0.2.1"
     runtime = tomllib.loads(app["runtime/pyproject.toml"].decode())["project"]
     assert (runtime["name"], runtime["version"]) == ("datalab-analysis", "0.1.0")
     ui = tmp_path / "ui"
@@ -115,7 +117,7 @@ def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
     (ui / "package-lock.json").write_bytes((release.ROOT / "ui/package-lock.json").read_bytes())
     with pytest.raises(ValueError, match="前端"):
         release.check_versions(tmp_path, app)
-    app["uv.lock"] = app["uv.lock"].replace(b'version = "0.2.0"', b'version = "0.1.0"')
+    app["uv.lock"] = app["uv.lock"].replace(f'version = "{version}"'.encode(), b'version = "0.1.0"')
     with pytest.raises(ValueError, match="uv.lock"):
         release.check_versions(release.ROOT, app)
 

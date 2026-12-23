@@ -7,10 +7,14 @@ SetCompressor /SOLID zlib
 SetDateSave off
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 !include "metadata.nsh"
 
 !define PRODUCT "DataLab ${VERSION}"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DataLab-${VERSION}"
+!define PROBEINI "$TEMP\DataLab-installer.ini"
+!define PROBESECTION "DataLab-${VERSION}"
 Name "${PRODUCT}"
 OutFile "DataLab-${VERSION}-Setup-win-x64.exe"
 VIProductVersion "${VERSION}.0"
@@ -28,8 +32,12 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 DataLab contributors"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_LICENSEPAGE_TEXT_TOP "$(LicenseInfo)"
 !define MUI_LICENSEPAGE_TEXT_BOTTOM "$(Continue)"
-!define MUI_LICENSEPAGE_BUTTON "$(^InstallBtn)"
+!define MUI_LICENSEPAGE_BUTTON "$(^NextBtn)"
 !insertmacro MUI_PAGE_LICENSE "payload\LICENSE"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(DirectoryInfo)"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDirectory
+!insertmacro MUI_PAGE_DIRECTORY
+Page custom ShortcutPage ShortcutLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "$(Ready)"
 !insertmacro MUI_PAGE_FINISH
@@ -41,18 +49,30 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 DataLab contributors"
 
 LangString Welcome ${LANG_ENGLISH} "Install ${PRODUCT}"
 LangString Welcome ${LANG_SIMPCHINESE} "安装 ${PRODUCT}"
-LangString Overview ${LANG_ENGLISH} "Explore two examples, penguin body mass and New York flight delays.$\r$\n$\r$\nSetup installs for this account only.$\r$\n$INSTDIR$\r$\n$\r$\nFirst launch needs internet access for Python and dependencies. AI is optional and may incur provider fees."
-LangString Overview ${LANG_SIMPCHINESE} "内含企鹅体重比较和纽约航班延误两个完整分析示例。$\r$\n$\r$\n仅为当前用户安装到以下目录。$\r$\n$INSTDIR$\r$\n$\r$\n首次启动需要联网准备 Python 和依赖。AI 功能可选，启用后模型服务商可能收费。"
+LangString Overview ${LANG_ENGLISH} "Explore two examples, penguin body mass and New York flight delays.$\r$\n$\r$\nChoose your installation folder and shortcuts for this account.$\r$\n$\r$\nFirst launch needs internet access for Python and dependencies. AI is optional and may incur provider fees."
+LangString Overview ${LANG_SIMPCHINESE} "内含企鹅体重比较和纽约航班延误两个完整分析示例。$\r$\n$\r$\n仅为当前用户安装。你可以选择安装目录和快捷方式。$\r$\n$\r$\n首次启动需要联网准备 Python 和依赖。AI 功能可选，启用后模型服务商可能收费。"
 LangString LicenseInfo ${LANG_ENGLISH} "DataLab uses the MIT License. See notices for third-party licenses."
 LangString LicenseInfo ${LANG_SIMPCHINESE} "DataLab 采用 MIT 许可证。第三方许可见安装目录中的 notices 文件夹。"
-LangString Continue ${LANG_ENGLISH} "Click Install to add DataLab to your Start menu."
-LangString Continue ${LANG_SIMPCHINESE} "点击“安装”将 DataLab 添加到开始菜单。"
+LangString Continue ${LANG_ENGLISH} "Click Next to choose the installation folder."
+LangString Continue ${LANG_SIMPCHINESE} "点击“下一步”选择安装目录。"
+LangString DirectoryInfo ${LANG_ENGLISH} "Enter a new or empty local folder you can write to, or click Browse to choose one."
+LangString DirectoryInfo ${LANG_SIMPCHINESE} "请输入新的安装路径，或点击“浏览”选择一个可写的本地空文件夹。"
+LangString Shortcuts ${LANG_ENGLISH} "Create shortcuts"
+LangString Shortcuts ${LANG_SIMPCHINESE} "创建快捷方式"
+LangString MenuInfo ${LANG_ENGLISH} "Setup will add ${PRODUCT} to your Start menu."
+LangString MenuInfo ${LANG_SIMPCHINESE} "安装程序会将 ${PRODUCT} 添加到你的开始菜单。"
+LangString DesktopOption ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString DesktopOption ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString Review ${LANG_ENGLISH} "Installation folder"
+LangString Review ${LANG_SIMPCHINESE} "安装目录"
 LangString Ready ${LANG_ENGLISH} "Open ${PRODUCT} from the Start menu when you are ready.$\r$\n$\r$\nOn first launch, stay online while the terminal sets up Python and dependencies. Once the app opens, you can explore the examples without an API key."
 LangString Ready ${LANG_SIMPCHINESE} "请从开始菜单打开 ${PRODUCT}。$\r$\n$\r$\n首次启动时请保持联网，等待命令窗口完成 Python 和依赖准备。打开工作台后，无需 API 密钥即可浏览示例。"
 LangString un.RemoveInfo ${LANG_ENGLISH} "Close DataLab before removal. Projects, settings, credentials, sample copies and downloaded environments are kept."
 LangString un.RemoveInfo ${LANG_SIMPCHINESE} "卸载前请关闭 DataLab。项目、设置、凭据、示例副本及已下载的运行环境会保留。"
-LangString Occupied ${LANG_ENGLISH} "Uninstall this version first. Move remaining files (including .venv) and any conflicting Start menu shortcut before retrying.$\r$\n$INSTDIR"
-LangString Occupied ${LANG_SIMPCHINESE} "目标目录或快捷方式已存在。请先卸载同一版本，再移走残留文件（含 .venv）及同名快捷方式后重试。$\r$\n$INSTDIR"
+LangString Occupied ${LANG_ENGLISH} "Choose a new or empty local folder. Existing files (including .venv) and linked directories cannot be used.$\r$\n$INSTDIR"
+LangString Occupied ${LANG_SIMPCHINESE} "请选择新的本地目录或空文件夹。不能使用含有文件（包括 .venv）的目录或链接目录。$\r$\n$INSTDIR"
+LangString Conflict ${LANG_ENGLISH} "This version is already installed or a shortcut has the same name. Uninstall this version first, move the conflicting shortcut, or clear the desktop option."
+LangString Conflict ${LANG_SIMPCHINESE} "此版本已安装或有同名快捷方式。请先卸载同一版本，移走同名快捷方式，或取消创建桌面快捷方式。"
 LangString Failed ${LANG_ENGLISH} "Setup could not finish. Close DataLab and check disk space and write access."
 LangString Failed ${LANG_SIMPCHINESE} "安装未完成。请关闭 DataLab，检查磁盘空间和目录写入权限。"
 LangString un.Failed ${LANG_ENGLISH} "Close DataLab and retry removal from the original installation directory."
@@ -61,8 +81,14 @@ LangString un.Failed ${LANG_SIMPCHINESE} "请关闭 DataLab，在原安装目录
 Var Probe
 Var Destination
 Var Menu
+Var DesktopFolder
+Var DesktopCheck
+Var WantDesktop
+Var MenuHash
+Var DesktopHash
+Var Fingerprint
 
-; During smoke tests only, the child process TEMP holds both installation and shortcut.
+; During smoke tests no shortcut or registry value is written to the real profile.
 !macro Context
   SetShellVarContext current
   SetRegView 64
@@ -74,25 +100,123 @@ Var Menu
     Abort
     StrCpy $Destination "$TEMP\Programs\DataLab\${VERSION}"
     StrCpy $Menu "$TEMP\Start Menu"
+    StrCpy $DesktopFolder "$TEMP\Desktop"
   ${Else}
     StrCpy $Destination "$LOCALAPPDATA\Programs\DataLab\${VERSION}"
     StrCpy $Menu "$SMPROGRAMS"
+    StrCpy $DesktopFolder "$DESKTOP"
   ${EndIf}
 !macroend
 
+!macro ReadSetting Name Result
+  ${If} $Probe == "1"
+    ReadINIStr ${Result} "${PROBEINI}" "${PROBESECTION}" "${Name}"
+  ${Else}
+    ReadRegStr ${Result} HKCU "${REGKEY}" "${Name}"
+  ${EndIf}
+!macroend
+
+; Require an absolute drive path and reject reparse points. In test mode accept
+; only children of the isolated TEMP, even for /D= and uninstall requests.
+!macro PathCheck Prefix
+Function ${Prefix}CheckPath
+  StrCpy $0 $INSTDIR 2 1
+  StrCmp $0 ":\" 0 invalid
+  ClearErrors
+  ; GetFullPathNameW accepts a not-yet-created installation folder.
+  StrCpy $0 "$INSTDIR"
+  System::Call 'kernel32::GetFullPathNameW(w r0,i 1024,w .r0,p 0) i.r1'
+  IntCmp $1 0 invalid invalid
+  IntCmp $1 1024 invalid 0 invalid
+  StrLen $1 $0
+  IntCmp $1 3 invalid invalid
+  ${If} $Probe == "1"
+    GetFullPathName $2 "$TEMP"
+    StrCpy $2 "$2\"
+    StrLen $3 $2
+    StrCpy $4 $0 $3
+    StrCmp $4 $2 0 invalid
+  ${EndIf}
+  StrCpy $INSTDIR "$0"
+parents:
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
+  IntCmp $1 -1 next
+  IntOp $2 $1 & 0x400
+  IntCmp $2 0 next invalid invalid
+next:
+  ${GetParent} "$0" $0
+  StrCmp $0 "" valid
+  StrLen $1 "$0"
+  IntCmp $1 3 valid valid parents
+valid:
+  ClearErrors
+  Return
+invalid:
+  SetErrors
+FunctionEnd
+!macroend
+!insertmacro PathCheck ""
+!insertmacro PathCheck "un."
+
+; Hash the small .lnk itself, never the shortcut target. A missing, unreadable
+; or replaced link must survive removal. Both SHA-256 and encoding use Windows.
+!macro LinkHash Prefix
+Function ${Prefix}LinkHash
+  StrCpy $Fingerprint ""
+  System::Call 'kernel32::CreateFileW(w r0,i 0x80000000,i 1,p 0,i 3,i 0x00200000,p 0) p.r1'
+  StrCmp $1 -1 done
+  System::Call 'kernel32::GetFileSize(p r1,*i .r3) i.r2'
+  StrCmp $3 0 0 close
+  IntCmp $2 0 close close
+  IntCmp $2 1048576 close 0 close
+  System::Alloc $2
+  Pop $3
+  StrCmp $3 0 close
+  System::Call 'kernel32::ReadFile(p r1,p r3,i r2,*i .r4,p 0) i.r5'
+  StrCmp $5 0 free
+  IntCmp $4 $2 0 free free
+  System::Alloc 32
+  Pop $6
+  StrCmp $6 0 free
+  System::Call 'crypt32::CryptHashCertificate2(w "SHA256",i 0,p 0,p r3,i r4,p r6,*i 32) i.r5'
+  StrCmp $5 0 cleanup
+  System::Call 'crypt32::CryptBinaryToStringW(p r6,i 32,i 0x4000000c,w .r7,*i 65) i.r5'
+  StrCmp $5 0 cleanup
+  StrCpy $Fingerprint "$7"
+cleanup:
+  System::Free $6
+free:
+  System::Free $3
+close:
+  System::Call 'kernel32::CloseHandle(p r1)'
+done:
+  ClearErrors
+FunctionEnd
+!macroend
+!insertmacro LinkHash ""
+!insertmacro LinkHash "un."
+
 Function .onInit
   !insertmacro Context
+  ; NSIS supplies /D= in INSTDIR before .onInit. Preserve the explicit choice.
+  StrCmp $INSTDIR "" 0 +2
   StrCpy $INSTDIR "$Destination"
+  StrCpy $WantDesktop ${BST_CHECKED}
+  ${GetParameters} $0
+  ${GetOptions} $0 "/NoDesktop" $1
+  IfErrors +2
+  StrCpy $WantDesktop ${BST_UNCHECKED}
   ${IfNot} ${IsNativeAMD64}
     MessageBox MB_ICONSTOP "DataLab requires Windows x64." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
 
-Section
-  IfFileExists "$Menu\${PRODUCT}.lnk" occupied
+Function CheckDirectory
+  Call CheckPath
+  IfErrors occupied
   ; Accept an empty folder but never install over a previous .venv or personal data.
-  IfFileExists "$INSTDIR\*.*" 0 install
+  IfFileExists "$INSTDIR\*.*" 0 ready
   FindFirst $0 $1 "$INSTDIR\*"
 check:
   StrCmp $1 "" empty
@@ -105,8 +229,53 @@ next:
   Goto check
 empty:
   FindClose $0
-install:
+ready:
   ClearErrors
+  Return
+occupied:
+  MessageBox MB_ICONSTOP "$(Occupied)" /SD IDOK
+  Abort
+FunctionEnd
+
+Function ShortcutPage
+  !insertmacro MUI_HEADER_TEXT "$(Shortcuts)" "$(MenuInfo)"
+  nsDialogs::Create 1018
+  Pop $0
+  StrCmp $0 error 0 +2
+  Abort
+  ${NSD_CreateCheckbox} 0 8u 100% 16u "$(DesktopOption)"
+  Pop $DesktopCheck
+  ${NSD_SetState} $DesktopCheck $WantDesktop
+  ${NSD_CreateLabel} 0 46u 100% 14u "$(Review)"
+  Pop $0
+  ${NSD_CreateLabel} 0 62u 100% 50u "$INSTDIR"
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function ShortcutLeave
+  ${NSD_GetState} $DesktopCheck $WantDesktop
+  Call CheckShortcuts
+FunctionEnd
+
+Function CheckShortcuts
+  !insertmacro ReadSetting "InstallLocation" $0
+  StrCmp $0 "" 0 conflict
+  IfFileExists "$Menu\${PRODUCT}.lnk" conflict
+  ${If} $WantDesktop == ${BST_CHECKED}
+    IfFileExists "$DesktopFolder\${PRODUCT}.lnk" conflict
+  ${EndIf}
+  ClearErrors
+  Return
+conflict:
+  MessageBox MB_ICONSTOP "$(Conflict)" /SD IDOK
+  Abort
+FunctionEnd
+
+Section
+  ; Also guard silent installs and changes made while the wizard was open.
+  Call CheckDirectory
+  Call CheckShortcuts
   SetOutPath "$INSTDIR"
   IfErrors failed
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -114,26 +283,45 @@ install:
   !include "install.nsh"
   SetOutPath "$INSTDIR"
   CreateDirectory "$Menu"
-  CreateShortcut "$Menu\${PRODUCT}.lnk" "$INSTDIR\Start DataLab.cmd" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+  StrCpy $0 "$Menu\${PRODUCT}.lnk"
+  CreateShortcut "$0" "$INSTDIR\Start DataLab.cmd" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
   IfErrors failed
-  ${If} $Probe != "1"
+  Call LinkHash
+  StrCmp $Fingerprint "" failed
+  StrCpy $MenuHash "$Fingerprint"
+  StrCpy $DesktopHash ""
+  ${If} $WantDesktop == ${BST_CHECKED}
+    CreateDirectory "$DesktopFolder"
+    StrCpy $0 "$DesktopFolder\${PRODUCT}.lnk"
+    CreateShortcut "$0" "$INSTDIR\Start DataLab.cmd" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+    IfErrors failed
+    Call LinkHash
+    StrCmp $Fingerprint "" failed
+    StrCpy $DesktopHash "$Fingerprint"
+  ${EndIf}
+  ${If} $Probe == "1"
+    FileOpen $0 "${PROBEINI}" w
+    FileWriteUTF16LE /BOM $0 "[${PROBESECTION}]$\r$\n"
+    FileClose $0
+    WriteINIStr "${PROBEINI}" "${PROBESECTION}" "InstallLocation" "$INSTDIR"
+    WriteINIStr "${PROBEINI}" "${PROBESECTION}" "MenuHash" "$MenuHash"
+    WriteINIStr "${PROBEINI}" "${PROBESECTION}" "DesktopHash" "$DesktopHash"
+  ${Else}
     WriteRegStr HKCU "${REGKEY}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${REGKEY}" "Publisher" "DataLab contributors"
     WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${REGKEY}" "MenuHash" "$MenuHash"
+    WriteRegStr HKCU "${REGKEY}" "DesktopHash" "$DesktopHash"
     WriteRegStr HKCU "${REGKEY}" "DisplayIcon" '"$INSTDIR\Uninstall.exe",0'
     WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKCU "${REGKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKCU "${REGKEY}" "EstimatedSize" ${PAYLOAD_KB}
     WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
     WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
-    IfErrors failed
   ${EndIf}
+  IfErrors failed
   Goto done
-occupied:
-  SetErrorLevel 5
-  MessageBox MB_ICONSTOP "$(Occupied)" /SD IDOK
-  Abort
 failed:
   MessageBox MB_ICONSTOP "$(Failed)" /SD IDOK
   Abort
@@ -142,21 +330,43 @@ SectionEnd
 
 Function un.onInit
   !insertmacro Context
-  GetFullPathName $0 "$INSTDIR"
+  Call un.CheckPath
+  IfErrors invalid
+  !insertmacro ReadSetting "InstallLocation" $Destination
+  StrCmp $Destination "" invalid
   GetFullPathName $1 "$Destination"
-  ${If} $0 != $1
-    MessageBox MB_ICONSTOP "$(un.Failed)" /SD IDOK
-    Abort
-  ${EndIf}
+  StrCmp $INSTDIR $1 0 invalid
+  !insertmacro ReadSetting "MenuHash" $MenuHash
+  !insertmacro ReadSetting "DesktopHash" $DesktopHash
+  StrCmp $MenuHash "" invalid
+  Return
+invalid:
+  MessageBox MB_ICONSTOP "$(un.Failed)" /SD IDOK
+  Abort
 FunctionEnd
 
 Section "Uninstall"
   SetOutPath "$TEMP"
   ClearErrors
   !include "remove.nsh"
-  Delete "$Menu\${PRODUCT}.lnk"
   IfErrors failed
-  ${If} $Probe != "1"
+  StrCpy $0 "$Menu\${PRODUCT}.lnk"
+  Call un.LinkHash
+  ${If} $Fingerprint == $MenuHash
+    Delete "$Menu\${PRODUCT}.lnk"
+    IfErrors failed
+  ${EndIf}
+  ${If} $DesktopHash != ""
+    StrCpy $0 "$DesktopFolder\${PRODUCT}.lnk"
+    Call un.LinkHash
+    ${If} $Fingerprint == $DesktopHash
+      Delete "$DesktopFolder\${PRODUCT}.lnk"
+      IfErrors failed
+    ${EndIf}
+  ${EndIf}
+  ${If} $Probe == "1"
+    Delete "${PROBEINI}"
+  ${Else}
     DeleteRegKey HKCU "${REGKEY}"
   ${EndIf}
   Delete "$INSTDIR\Uninstall.exe"
