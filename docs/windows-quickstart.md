@@ -1,0 +1,57 @@
+# DataLab 0.2.0 Windows 版快速入门
+
+DataLab 桌面版免费开源，应用代码采用 MIT 许可证，详见安装目录中的 LICENSE。示例数据、字体和第三方工具各自适用其许可。使用自己的模型服务时，提供商可能按其服务条款收费，应用不附送模型额度。
+
+- 适用 Windows 11 x64。本次发行未签名。安装或解压前，请核对下载来源和完整的 SHA-256。Windows PowerShell 命令为 Get-FileHash -Algorithm SHA256 -LiteralPath '下载的文件完整路径'。随包清单用于检查文件缺失和损坏，不能替代可信来源或数字签名。
+- 安装版用户请运行 DataLab-0.2.0-Setup-win-x64.exe，按向导为当前用户安装，从开始菜单打开 DataLab 0.2.0。卸载时在 Windows「设置 → 应用 → 已安装的应用」中找到 DataLab，先关闭工作台再卸载。
+- ZIP 版用户请在本地可写目录完整解压，使用简短路径，例如 D:\DataLab。打开解压后的 DataLab-0.2.0-cc0 文件夹。不要在压缩包内直接运行，不要覆盖旧版本或开发目录。
+- 首次启动需联网。包内包含预构建的界面和 uv，无需自行安装 Node.js 或 npm。请确保 Microsoft Edge WebView2 运行时可用。启动器优先使用可用的 Python 3.12 和本机默认的 uv 依赖缓存。如没有兼容的解释器，会将专用 Python 安装到 %LOCALAPPDATA%\DataLab\python。首次下载依赖、首次使用每个项目的本地计算环境均需要时间和磁盘空间。
+
+## 开始使用
+
+1. 从开始菜单启动，或在 ZIP 版目录双击 Start DataLab.cmd。等待环境准备完成，首页会显示「新手指导」。可以跳过，也可以随时在首页重新打开。
+2. 先看「企鹅体重比较」。点「查看结果」，比较三种企鹅的平均体重，再看看 344 条记录中为什么只有 342 条参与计算。
+3. 再看「纽约航班延误」。展开「匹配航司」和「计算平均延误」，对照航司的有效航班数与平均到达延误。示例操作和数据来源见 examples/README.md。
+4. 查看历史、数据、代码和实测记录无需模型密钥，也不会重新运行脚本。准备好自己的数据后，请在安装目录外创建独立的项目文件夹。需要统一记录单位、定义和分析规则时，在「项目背景 → 项目知识」逐条添加。分析中回答的澄清问题只影响相应分支。
+
+## 第一次连接模型
+
+默认关闭模型，无需注册 DataLab 账号。只浏览内置示例可跳过以下步骤。
+
+1. 打开「设置 → 模型与数据」，填入可信的 OpenAI 兼容服务地址和模型名称。远程服务用 HTTPS，本机服务可用回环地址。核对地址后在密钥框输入 API 密钥。无需密钥的本机服务可留空。已有凭据的地址留空时可能沿用原密钥。
+2. 点击「检查接口」。这里只通过 GET 请求读取模型信息，会向该地址发送模型名和适用的鉴权信息。检查不会发送项目数据、发起对话或保存设置。读取成功也不能保证对话可用。
+3. 核对参考资料文字和图片权限，启用模型并保存。启用后可自动读取上下文容量。要验证实际对话，请在设置中另行点击「向已保存的服务发送一条测试对话（可能计费）」。该操作会向已保存的服务发送一条简短消息。
+
+## 共享数据前
+
+- 所有模型请求默认只使用表格字段与统计摘要。文件名、分组、极值、问题、背景、相关历史、代码和分析结果也可能包含敏感信息。摘要模式不保证匿名。参考文字与内嵌图片分别授权，默认关闭。
+- 输入新问题后，可点「预览模型输入」在本机核对内容。主动选择附带样例后，仅首次方案设计请求可附带样例，每张表最多发送前 8 行。**8 行及以下的小表可能整表发送。** 后续探索、修改方案、编写或修复脚本、解读、追问及重试都使用摘要。
+- **English** · All model requests use field names and summaries for table data by default. For a new question, **Preview model input** lets you review the data locally and explicitly include up to the first 8 rows of each selected table in the first planning request only. A table with 8 rows or fewer may be sent in full. Later exploration, edits, coding, chat and retries use summaries. Reference text and images have separate permissions, both off by default.
+- 探索、方案设计和追问都能按需查找所选表的字段和已授权的项目资料，每项任务合计最多追加 3 次查阅。资料检索排除所选输入和内容相同的副本。「帮我探索数据」只在开启文字共享且模型主动请求时发送匹配的文字摘录，不附加参考图片或逐行输入。方案设计和追问仍按单独的图片授权处理。
+- 本机先做快速结构检查和局部初查。模型可编写隔离脚本计算更复杂的汇总，不能通过脚本自由读取任意文件或执行系统命令。MAT 文件可提供变量名、形状与类型，本地脚本仍可读取所选文件的其他变量。
+- **English** · Exploration, planning and chat allow up to 3 additional field or reference lookups per task. Library searches exclude selected inputs and identical copies. **Explore my data** shares matching text excerpts only when text sharing is enabled and the model requests them. It never attaches reference images. Planning and chat retain their separate image permission.
+- 一次分析可能多次请求模型，自动修复和重试可能额外收费。取消无法撤回已经发出的请求。处理敏感资料前，先确认服务商的计费、记录和数据保留规则。
+- 密钥只填入密钥框。若需移除已保存的密钥，请在原服务地址下勾选移除系统凭据并保存。若曾意外泄露密钥，请在服务商处停用并更换。
+- 项目文件和隐藏目录 .workbench 可包含历史、脚本、运行日志、缓存与分析结果。草稿的 Windows 用户加密不覆盖这些文件。请检查要分享的项目、日志和截图。清除本机记录不会删除导出副本、外部备份或服务商记录。
+
+## 遇到问题
+
+- 文件校验失败时，请重新核验安装器或 ZIP 的摘要，再重新安装或解压到新目录。请勿在安装目录放置 .env 或其它个人配置。
+- 首次下载失败时，请核对网络、代理、证书、磁盘空间以及目录写入权限。恢复后可在原目录重新双击启动器。受管理的电脑如有安装限制，请联系管理员。
+- 如果窗口未打开，请检查 WebView2 运行时。官方下载页面为 https://developer.microsoft.com/microsoft-edge/webview2/
+- 要检查安装，在该目录打开命令提示符，执行 "Start DataLab.cmd" --check。此操作会准备应用环境，并在临时目录核对本包的全部示例，不调用模型。已成功安装后，如需不联网检查应用依赖是否齐全，可使用 "Start DataLab.cmd" --check-offline。离线浏览与首次准备分析所需的项目依赖是两个独立过程。
+- 升级前请关闭所有 DataLab 窗口，备份整个项目目录，包括隐藏目录 .workbench，以及 %LOCALAPPDATA%\DataLab\settings.json 和需要保留的示例项目。新旧版本共用偏好设置与示例副本。不要用不同版本同时编辑同一项目。回退时关闭新版，使用对应版本的项目备份。
+- 重要的未提交输入请另存副本。本机草稿与 Windows 用户和项目原路径关联，移动到别处、换用户或使用旧版本时可能无法恢复草稿。
+- 应用目录中的 .venv 是可重建的运行环境。用户设置及示例副本保存在 %LOCALAPPDATA%\DataLab，模型密钥由 Windows 凭据管理器保存，个人分析记录保存在各项目目录中。移除应用目录不会清除这些内容。
+- 安装版卸载后会保留已下载的运行环境。如需重装同一版本，请先核对并移走 %LOCALAPPDATA%\Programs\DataLab\0.2.0 内的剩余文件，包括 .venv。安装器会拒绝覆盖非空目录。
+
+## 数据和组件来源
+
+- Palmer Penguins（CC0）　https://allisonhorst.github.io/palmerpenguins/
+- nycflights13（CC0）　https://nycflights13.tidyverse.org/
+- 内部版附加以下两份评估示例，外发前须移除。
+- Grunfeld　https://vincentarelbundock.github.io/Rdatasets/doc/plm/Grunfeld.html
+- CWRU Bearing Data Center　https://engineering.case.edu/bearingdatacenter/normal-baseline-data
+- 包内附有 notices 目录，包含前端依赖及 uv 的许可文件。安装后 Python 组件信息见 .venv\Lib\site-packages 内的 dist-info 目录。
+
+本预览包未经签名。请先核对独立渠道提供的摘要和来源。

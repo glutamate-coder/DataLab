@@ -1,0 +1,349 @@
+"""Exercise release gates without downloading third-party software or reading user projects."""
+
+import json
+import os
+import subprocess
+import sys
+import tomllib
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from scripts import check_first_start, release
+
+
+@pytest.fixture
+def files(monkeypatch):
+    payload = {name: b"" for name in release.FIXED - release.excluded("cc0")}
+    payload.update(
+        {
+            "pyproject.toml": b'[project]\nversion="0.2.0"',
+            "ui/dist/index.html": b'<script src="./assets/app.js"></script><link href="./assets/app.css">',
+            "ui/dist/assets/app.js": b"ready()",
+            "ui/dist/assets/app.css": b"body{}",
+        }
+    )
+    monkeypatch.setattr(release, "UV_EXE_SHA", release.digest(b""))
+    monkeypatch.setattr(release, "CASES", {name: release.digest(b"") for name in release.CASES})
+    return payload
+
+
+def test_release_roster_matches_only_reviewed_sources():
+    app = release.source_files(release.ROOT)
+    assert release.DEFAULT_PROFILE == "cc0"
+    assert not release.excluded("cc0").intersection(app)
+    assert not {".env", ".local", "tests", "__pycache__", "settings.json", "node_modules"} & {
+        part for name in app for part in Path(name).parts
+    }
+    for case in release.PROFILES["cc0"]:
+        assert release.digest(app[f"examples/{case}.zip"]) == release.CASES[case]
+    assert all(not name.startswith("ui/") for name in app)
+    assert b"npm" not in app["Start DataLab.cmd"]
+    assert b"--locked" in app["Start DataLab.cmd"]
+    assert b"--no-python-downloads" in app["Start DataLab.cmd"]
+    assert b"UV_PYTHON_INSTALL_REGISTRY=0" in app["Start DataLab.cmd"]
+    assert b"UV_PYTHON_INSTALL_BIN=0" in app["Start DataLab.cmd"]
+    assert rb"UV_PROJECT_ENVIRONMENT=%CD%\.venv" in app["Start DataLab.cmd"]
+    assert b"--managed-python" in app["Start DataLab.cmd"]
+    assert "lab/drafts.py" in app
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows release CLI")
+def test_cli_build_defaults_to_public_examples_and_separates_internal_outputs(monkeypatch):
+    calls = []
+
+    def record(root, out, offline, profile):
+        calls.append((out, profile))
+        return out / "stub.zip", "test"
+
+    monkeypatch.setattr(release, "build", record)
+    for flags in ([], ["--examples", "all"]):
+        monkeypatch.setattr(sys, "argv", ["release.py", *flags])
+        release.main()
+    assert calls == [(release.DEFAULT_OUT, "cc0"), (release.INTERNAL_OUT, "all")]
+    assert release.DEFAULT_OUT != release.INTERNAL_OUT
+
+
+@pytest.mark.skipif(
+    any(not (release.ROOT / file).is_file() for file in release.excluded("cc0")),
+    reason="Internal-only assessment bundles are absent from the public source archive",
+)
+def test_internal_all_roster_requires_explicit_opt_in():
+    app = release.source_files(release.ROOT, "all")
+    assert "仅限内部验收" in app["Readme.txt"].decode()
+    assert "DataLab-0.2.0-all" in app["Readme.txt"].decode()
+    for case, sha in release.CASES.items():
+        assert release.digest(app[f"examples/{case}.zip"]) == sha
+
+
+def test_accepted_mit_license_is_preserved_and_verified(tmp_path, files):
+    license_file = release.ROOT / "LICENSE"
+    if license_file.exists():
+        assert release.source_files(release.ROOT)["LICENSE"] == license_file.read_bytes()
+    files["LICENSE"] = b"MIT License\n\nCopyright (c) Test"
+    archive = tmp_path / "licensed.zip"
+    release.make_zip(files, "0.2.0", archive)
+    m = release.verify(archive, release.digest(archive.read_bytes()))
+    assert m["examples"] == "cc0"
+    assert m["files"]["LICENSE"] == release.digest(files["LICENSE"])
+    with pytest.raises(ValueError, match="LICENSE"):
+        release.validate({**files, "LICENSE": b"unreviewed"})
+
+
+def test_missing_license_still_permits_warned_local_preview(monkeypatch):
+    original = os.path.lexists
+    monkeypatch.setattr(
+        release.os.path,
+        "lexists",
+        lambda path: False if path == release.ROOT / "LICENSE" else original(path),
+    )
+    with pytest.warns(UserWarning, match="未附项目 LICENSE"):
+        preview = release.source_files(release.ROOT)
+    assert "LICENSE" not in preview
+    assert "本机预览未附项目 LICENSE" in preview["Readme.txt"].decode()
+
+
+def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
+    app = release.source_files(release.ROOT)
+    assert release.check_versions(release.ROOT, app) == "0.2.0"
+    runtime = tomllib.loads(app["runtime/pyproject.toml"].decode())["project"]
+    assert (runtime["name"], runtime["version"]) == ("datalab-analysis", "0.1.0")
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "package.json").write_text('{"name":"datalab-ui","version":"0.1.0"}', encoding="utf8")
+    (ui / "package-lock.json").write_bytes((release.ROOT / "ui/package-lock.json").read_bytes())
+    with pytest.raises(ValueError, match="前端"):
+        release.check_versions(tmp_path, app)
+    app["uv.lock"] = app["uv.lock"].replace(b'version = "0.2.0"', b'version = "0.1.0"')
+    with pytest.raises(ValueError, match="uv.lock"):
+        release.check_versions(release.ROOT, app)
+
+
+def test_install_roots_do_not_share_venvs_or_extra_examples(tmp_path, files):
+    old = tmp_path / "DataLab"
+    (old / ".venv").mkdir(parents=True)
+    marker = old / ".venv/pyvenv.cfg"
+    marker.write_bytes(b"keep prior installation")
+    assert release.install_directory("0.1.0", "all") == old.name
+    for profile in ("all", "cc0"):
+        new = {**files, **{f"examples/{case}.zip": b"" for case in release.PROFILES[profile]}}
+        archive = tmp_path / f"{profile}.zip"
+        release.make_zip(new, "0.2.0", archive, profile)
+        release.verify(archive, release.digest(archive.read_bytes()), profile)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(tmp_path)
+        root = tmp_path / f"DataLab-0.2.0-{profile}"
+        assert (root / "manifest.json").is_file()
+        assert not (root / ".venv").exists()
+        (root / ".venv").mkdir()
+    assert not (old / "manifest.json").exists()
+    assert marker.read_bytes() == b"keep prior installation"
+    assert (tmp_path / "DataLab-0.2.0-all/examples/bearing.zip").exists()
+    assert not (tmp_path / "DataLab-0.2.0-cc0/examples/bearing.zip").exists()
+
+
+def test_declines_renamed_or_mixed_roots(tmp_path, files):
+    original = tmp_path / "original.zip"
+    release.make_zip(files, "0.2.0", original)
+    for mixed in (True, False):
+        modified = tmp_path / f"renamed-{mixed}.zip"
+        with zipfile.ZipFile(original) as src, zipfile.ZipFile(modified, "w") as dest:
+            for info in src.infolist():
+                data = src.read(info)
+                if not mixed or info.filename.endswith("/manifest.json"):
+                    info.filename = info.filename.replace("DataLab-0.2.0-cc0/", "DataLab/")
+                dest.writestr(info, data)
+        with pytest.raises(ValueError, match="路径|安装目录"):
+            release.verify(modified, release.digest(modified.read_bytes()))
+
+
+def test_prior_interpreters_cannot_leak_into_install_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    for key in (
+        "PATH",
+        "VIRTUAL_ENV",
+        "UV_CACHE_DIR",
+        "UV_PYTHON_INSTALL_DIR",
+        "OPENAI_API_KEY",
+        "PYTHONHOME",
+        "USERPROFILE",
+    ):
+        monkeypatch.setenv(key, "private-value")
+    env = check_first_start.clean_env(tmp_path)
+    assert "private-value" not in env.values()
+    for key in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP"):
+        assert Path(env[key]).is_relative_to(tmp_path)
+    assert env["PATH"] == str(tmp_path / "Windows/System32")
+
+
+def test_current_archive_must_always_include_drafts(tmp_path, files):
+    del files["lab/drafts.py"]
+    with pytest.raises(ValueError, match="lab/drafts.py"):
+        release.make_zip(files, "0.2.0", tmp_path / "missing.zip")
+
+
+def test_cold_start_checks_interpreter_origin(monkeypatch, tmp_path):
+    root = tmp_path / "DataLab"
+    env = {"LOCALAPPDATA": str(tmp_path / "local")}
+    executable = root / ".venv/Scripts/python.exe"
+    system = ["3.12.7", str(executable), str(tmp_path / "system-python")]
+    monkeypatch.setattr(check_first_start, "python", lambda *_: system)
+    with pytest.raises(RuntimeError, match="复用了外部"):
+        check_first_start.interpreter(root, env)
+    assert check_first_start.interpreter(root, env, managed=False) == system
+    system[2] = str(tmp_path / "local/DataLab/python/cpython-3.12")
+    assert check_first_start.interpreter(root, env) == system
+
+
+def test_cold_test_never_falls_through_to_open_app(tmp_path):
+    with pytest.raises(ValueError, match="自检模式"):
+        check_first_start.launch(tmp_path, {}, "")
+
+
+def test_cc0_source_roster():
+    app = release.source_files(release.ROOT, "cc0")
+    assert {name for name in app if name.startswith("examples/")} == {
+        "examples/README.md",
+        "examples/penguins.zip",
+        "examples/flights.zip",
+    }
+    assert b"Grunfeld" not in app["Readme.txt"]
+    assert b"CWRU" not in app["Readme.txt"]
+
+
+def test_cc0_rejects_extra_or_missing_bundles(files, tmp_path):
+    path = tmp_path / "demo.zip"
+    with pytest.raises(ValueError, match="未授权"):
+        release.make_zip({**files, "examples/bearing.zip": b""}, "0.2.0", path, "cc0")
+    release.make_zip(files, "0.2.0", path, "cc0")
+    sha = release.digest(path.read_bytes())
+    assert release.verify(path, sha, "cc0")["examples"] == "cc0"
+    with pytest.raises(ValueError, match="配置"):
+        release.verify(path, sha, "all")
+    del files["examples/flights.zip"]
+    with pytest.raises(ValueError, match="缺少"):
+        release.validate(files, "cc0")
+
+
+def test_reproducible_and_verified(tmp_path, files):
+    a, b = tmp_path / "a.zip", tmp_path / "b.zip"
+    release.make_zip(files, "0.2.0", a)
+    release.make_zip(dict(reversed(list(files.items()))), "0.2.0", b)
+    assert a.read_bytes() == b.read_bytes()
+    assert release.verify(a, release.digest(b.read_bytes()))["version"] == "0.2.0"
+    with pytest.raises(ValueError, match="SHA-256"):
+        release.verify(a, "0" * 64)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".env",
+        "settings.json",
+        "lab/bad.py",
+        "../settings.json",
+        "ui/dist/assets/temp.js.map",
+        "examples/private.zip",
+        "runtime/.venv/config.py",
+        "ui/dist/../assets/tool.js",
+    ],
+)
+def test_excludes_unknown_paths(files, name):
+    with pytest.raises(ValueError, match="未授权"):
+        release.validate({**files, name: b"private"})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"\\".join((b"C:", b"Users", b"example", b"derived.csv")),
+        b"sk-" + b"A" * 36,
+        b'{"apiKey": "' + b"A" * 36 + b'"}',
+        b"OPENAI_API_KEY=" + b"A" * 36,
+    ],
+)
+def test_rejects_machine_paths_and_secrets(files, payload):
+    with pytest.raises(ValueError, match="疑似凭据") as error:
+        release.validate({**files, "ui/dist/assets/app.js": payload})
+    assert payload.decode() not in str(error.value)
+
+
+def test_rejects_missing_assets_changed_sample_and_tools(files):
+    for name, reason in [("examples/flights.zip", "审核版本"), ("tools/uv.exe", "可执行文件")]:
+        with pytest.raises(ValueError, match=reason):
+            release.validate({**files, name: b"modified"})
+    del files["ui/dist/assets/app.js"]
+    with pytest.raises(ValueError, match="资源缺失"):
+        release.validate(files)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        None,
+        b"invalid",
+        b"[]",
+        b'{"version":"0.2.0","examples":[],"files":{}}',
+        json.dumps({"version": "0.2.0", "files": {}, "examples": "all"}).encode(),
+    ],
+)
+def test_rejects_zip_with_false_manifest(files, tmp_path, manifest):
+    a, b = tmp_path / "a.zip", tmp_path / "b.zip"
+    release.make_zip(files, "0.2.0", a)
+    with zipfile.ZipFile(a) as src, zipfile.ZipFile(b, "w") as dest:
+        for info in src.infolist():
+            data = src.read(info)
+            if info.filename.endswith("/manifest.json"):
+                if manifest is None:
+                    continue
+                data = manifest
+            dest.writestr(info, data)
+    with pytest.raises(ValueError, match="清单"):
+        release.verify(b, release.digest(b.read_bytes()))
+
+
+def test_rejects_linked_inputs(tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"secret")
+    (tmp_path / "link.txt").hardlink_to(source)
+    with pytest.raises(ValueError, match="普通文件"):
+        release.checked_file(tmp_path, "link.txt")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows cmd and PowerShell")
+def test_launcher_verifies_before_install_and_rejects_mixed_profiles(tmp_path, files):
+    archive = tmp_path / "synthetic.zip"
+    files["Start DataLab.cmd"] = release.source_files(release.ROOT)["Start DataLab.cmd"]
+    release.make_zip(files, "0.2.0", archive, "cc0")
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(tmp_path / "安装 目录")
+    root = tmp_path / "安装 目录" / "DataLab-0.2.0-cc0"
+
+    def run():
+        result = subprocess.run(
+            [
+                str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe"),
+                "/d",
+                "/c",
+                "call",
+                "Start DataLab.cmd",
+                "--verify",
+            ],
+            cwd=root,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        if result.returncode == 0:
+            assert b"DataLab 0.2.0" in result.stdout
+        return result.returncode
+
+    assert run() == 0
+    extra = root / "examples/bearing.zip"
+    extra.write_bytes(b"unlisted")
+    assert run() != 0
+    extra.unlink()
+    (root / "lab/desktop.py").write_bytes(b"modified")
+    assert run() != 0
+    assert not (root / ".venv").exists()

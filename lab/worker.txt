@@ -1,0 +1,134 @@
+# DataLab · 分析脚本。独立运行时在输入目录提供 inputs.json 和相应文件。
+import sys, json, os, traceback, random, warnings, math
+from pathlib import Path
+IN_WORKER = Path(__file__).name == 'main.py' and len(sys.argv)>1
+if IN_WORKER:
+    sys.path.insert(0,sys.argv[1])
+ROOT=Path(__file__).resolve().parent
+OUT=Path.cwd()
+if not IN_WORKER:
+    # Local replay is an explicit manual operation outside DataLab. Inspect before using.
+    import tempfile,hashlib
+    if len(sys.argv)<3 or sys.argv[1]!='--project':
+        raise SystemExit('请先检查脚本，然后使用 python analysis.py --project "项目根目录"。工作台内重新运行可使用权限隔离。')
+    project=Path(sys.argv[2]).resolve()
+    OUT=Path(tempfile.mkdtemp(prefix='replay-',dir=OUT))
+    print('输出目录',OUT)
+    os.chdir(OUT)
+sys.stdout=sys.stderr=open(OUT/'worker.log','w',encoding='utf8',buffering=1)
+def fail(t,e,tb):
+    traceback.print_exception(t,e,tb)
+    (OUT/'error.txt').write_text(''.join(traceback.format_exception(t,e,tb)),encoding='utf8')
+sys.excepthook=fail
+import numpy as np
+import pandas as pd
+if IN_WORKER:
+    settings=json.loads((ROOT/'inputs.json').read_text(encoding='utf8'))
+else:
+    settings=%%REPLAY%%
+random.seed(settings['seed'])
+np.random.seed(settings['seed'])
+keys=settings['keys']
+reused=settings['reused']
+if IN_WORKER:
+    files=[ROOT/p for p in settings['files']]
+    tables=[pd.read_parquet(ROOT/p) for p in settings['tables']]
+else:
+    # Embedded reader functions for the approved input formats.
+    %%LOADER%%
+    files=[project/x['path'] for x in settings['inputs']]
+    tables=[]
+    for index,file in enumerate(files):
+        if sha(file)!=settings['inputs'][index]['sha']: raise RuntimeError('原数据已变化')
+        if index==0 and reused:
+            tables.append(pd.read_parquet(project/settings['checkpoint']))
+        else:
+            tables.append(read(file,keys[index])[0])
+metrics,checks,charts,outputs,answer={},[],[],[],''
+_ports=None
+def checkpoint(frame,port='rows'):
+    if _ports is None:
+        frame.to_parquet('checkpoint.parquet',index=False)
+    else:
+        if port in _ports or not isinstance(frame,pd.DataFrame):
+            raise ValueError('中间结果需要唯一名称和 DataFrame')
+        _ports[port]=frame.copy()
+def table(title,frame):
+    if not isinstance(title,str) or not title.strip(): raise TypeError('统计表需要非空文字标题')
+    if not isinstance(frame,pd.DataFrame): frame=pd.DataFrame(frame)
+    if not len(frame.columns):
+        checks.append('统计表「'+title+'」暂无可显示数据，已跳过。')
+        return
+    name=f'table_{len(outputs)+1}.csv'
+    frame.to_csv(name,index=False,encoding='utf-8-sig')
+    outputs.append(dict(title=str(title),file=name))
+def _empty_series(trace):
+    if not isinstance(trace,dict) or not isinstance(trace.get('type'),str) or not trace['type'].strip(): return False
+    values=[v for k,v in trace.items() if k not in ('type','name','mode','marker','line','visible','showlegend','legendgroup','opacity','hovertemplate')]
+    return not any(v is not None and (not isinstance(v,(dict,list)) or len(v)) for v in values)
+
+def chart(title,traces,layout=None,figure=None):
+    if not isinstance(title,str) or not title.strip(): raise TypeError('图表需要非空文字标题')
+    traces=_datalab_value(traces)
+    if isinstance(traces,list) and all(_empty_series(t) for t in traces):
+        checks.append('图表「'+title+'」暂无可显示数据，已跳过。')
+        return
+    charts.append(dict(title=title,traces=traces,layout={} if layout is None else layout))
+    if figure is not None:
+        if callable(getattr(figure, 'savefig', None)):
+            figure.savefig(OUT/f'chart_{len(charts)}.png',dpi=145,bbox_inches='tight')
+        else:
+            checks.append('图表「'+title+'」已保留交互图，静态配图格式不支持。')
+
+def _datalab_value(v):
+    if v is pd.NA or v is pd.NaT: return None
+    if isinstance(v,np.ndarray) and v.ndim==0: return _datalab_value(v.item())
+    if isinstance(v,np.floating): v=float(v)
+    if isinstance(v,dict): return {str(k):_datalab_value(x) for k,x in v.items()}
+    if isinstance(v,(list,tuple,np.ndarray,pd.Series,pd.Index)): return [_datalab_value(x) for x in v]
+    if isinstance(v,np.generic): return _datalab_value(v.item())
+    if isinstance(v,float) and not math.isfinite(v): return None
+    return v
+
+
+_inputs={'rows':tables[0]} if tables else {}
+if IN_WORKER and settings.get('resumed'):
+    _prior=settings['resumed']
+    metrics.update(_prior['metrics'])
+    checks.extend(_prior['checks'])
+    if not _prior.get('has_rows',True): _inputs={}
+    for _key,_file in _prior['ports'].items():
+        _inputs[_key]=pd.read_parquet(ROOT/_file)
+def _apply(sequence,op_id,func,route=None):
+    global _ports,_inputs
+    if sequence<settings.get('start',0): return
+    _ports={}
+    initial=len(tables[0])
+    old_metrics=_datalab_value(metrics)
+    t,c,h=len(outputs),len(charts),len(checks)
+    func(_inputs)
+    for j,(port,frame) in enumerate(_ports.items()):
+        frame.to_parquet(OUT/f'step_{sequence}_{j}.parquet')
+    event=dict(op_id=op_id,sequence=sequence,before=initial,ports=list(_ports),
+               metrics={k:v for k,v in _datalab_value(metrics).items() if k not in old_metrics or old_metrics[k]!=v},
+               checks=checks[h:],tables=list(range(t,len(outputs))),charts=list(range(c,len(charts))))
+    tmp=OUT/f'step_{sequence}.part'
+    tmp.write_text(json.dumps(_datalab_value(event),ensure_ascii=False,default=str,allow_nan=False),encoding='utf8')
+    tmp.replace(OUT/f'step_{sequence}.json')
+    if route is not None:
+        # A new analysis saw exactly one selected table as its first input.
+        tables[0]=_ports[route]
+        _inputs={'rows':tables[0]}
+    elif _ports:
+        _inputs=_ports
+        if 'rows' in _ports: tables[0]=_ports['rows']
+    _ports=None
+
+print('开始分析',flush=True)
+# ===== 分析代码 =====
+%%BODY%%
+# ===== 结构化输出 =====
+if not outputs and metrics: table('计算结果',pd.DataFrame([metrics]))
+json.dump(_datalab_value(dict(metrics=metrics,checks=checks,charts=charts,tables=outputs,answer=answer)),open('output.json','w',encoding='utf8'),ensure_ascii=False,default=str,allow_nan=False)
+print('计算结束')
+

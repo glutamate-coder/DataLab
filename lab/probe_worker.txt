@@ -1,0 +1,23 @@
+# Project sandbox only. Native input copies and tables, no credentials.
+import sys, json, os, math
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+root=Path(__file__).resolve().parent
+sys.stdout=sys.stderr=open(os.devnull,"w")
+def failed(exc_type,exc,trace):
+    Path("failed.txt").write_text(exc_type.__name__,encoding="utf8")
+sys.excepthook=failed
+import numpy as np
+import pandas as pd
+np.random.seed(42)
+tables=[pd.read_parquet(root/f"table_{i}.parquet") for i in range(%%COUNT%%)]
+sources=json.loads((root/"sources.json").read_text(encoding="utf8"))
+files=[root/f if f else None for f in sources["files"]]
+keys=sources["keys"]
+metrics={}
+%%CODE%%
+def scalar(v):
+    if isinstance(v,np.generic) or (isinstance(v,np.ndarray) and v.ndim==0): v=v.item()
+    if type(v) not in (float,int) or not math.isfinite(v): raise ValueError()
+    return v
+Path("metrics.json").write_text(json.dumps({k:scalar(v) for k,v in metrics.items()},allow_nan=False),encoding="utf8")
