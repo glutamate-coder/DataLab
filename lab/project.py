@@ -543,6 +543,8 @@ class Project:
         publish=None,
         digests=None,
         on_exploration=None,
+        *,
+        defer_record=False,
     ):
         if publish is None:
             self.agent.require_enabled()
@@ -706,7 +708,7 @@ class Project:
                 not direction and measured.isdisjoint(item.get("evidence_ids", ())),
             )
         )
-        record = run.finish()
+        record = run.finish(defer_record=defer_record)
         if on_exploration:
             on_exploration("已完成本机探索", record)
         return suggestions[:limit]
@@ -1828,7 +1830,9 @@ class Project:
                 self.persist()
         return live
 
-    def chat(self, node_id, text, at=None, *, cancel=None, publish=None):
+    def chat(
+        self, node_id, text, at=None, *, cancel=None, publish=None, request_id=None, begin_commit=None
+    ):
         self.agent.require_enabled()
         n = self.node(node_id)
         if n.get("incomplete"):
@@ -1837,6 +1841,8 @@ class Project:
             raise ValueError("所选位置已改变")
         at = at or dict(run_id=node_id)
         with self.lock:
+            if request_id and any(m.get("request_id") == request_id for m in n["messages"]):
+                raise ValueError("请求重复，请等待此条追问完成。")
             snapshot = copy.deepcopy(self.info)
         ctx = assistant.build_context(snapshot, at, self.agent.cfg.v["scope"])
         at = ctx["focus"]
@@ -1944,12 +1950,16 @@ class Project:
                 raise Cancelled("已取消追问")
             if n not in self.info["nodes"]:
                 raise ValueError("分析已移除，本次回复没有保存")
-            record = session.finish(reply["answer"]) if session else None
+            record = session.finish(reply["answer"], defer_record=True) if session else None
+            if begin_commit and not begin_commit():
+                raise Cancelled("已取消追问")
+            identity = {"request_id": request_id} if request_id else {}
             n["messages"].extend(
                 [
-                    dict(role="user", text=text, at=at),
+                    dict(role="user", text=text, at=at, **identity),
                     dict(
                         role="assistant",
+                        **identity,
                         model=self.agent.cfg.v["model"],
                         text=str(reply["answer"]),
                         at=at,
@@ -1957,7 +1967,7 @@ class Project:
                         **{
                             k: v
                             for k, v in reply.items()
-                            if k not in ("answer", "record_scope")
+                            if k not in ("answer", "record_scope", "request_id")
                         },
                         record_scope=(adaptive.request_audit.get() or {}).get(
                             "record_scope"
@@ -1967,5 +1977,11 @@ class Project:
                     ),
                 ]
             )
-            self.persist()
+            try:
+                self.persist()
+            except Exception:
+                del n["messages"][-2:]
+                raise
+            if record:
+                self.temporary.add(record)
         return n

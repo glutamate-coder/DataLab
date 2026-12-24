@@ -2,6 +2,13 @@
 
 import copy
 import json
+import os
+import threading
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -21,6 +28,141 @@ def no_provider(monkeypatch):
         monkeypatch.setattr(win32cred, name, reject)
     monkeypatch.setattr(httpx, "post", reject)
     monkeypatch.setattr(httpx, "get", reject)
+    monkeypatch.setattr(httpx, "stream", reject)
+    monkeypatch.delenv("DATALAB_DISABLE_UPDATE_CHECK", raising=False)
+
+
+def test_about_is_local_and_release_link_is_fixed(tmp_path, monkeypatch):
+    from lab.desktop import Bridge
+
+    bridge = Bridge(Settings(tmp_path))
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf8"))
+    assert bridge.call("about") == {"ok": True, "data": {"version": project["project"]["version"]}}
+    monkeypatch.setenv("DATALAB_DISABLE_UPDATE_CHECK", "1")
+    for args in ({}, {"manual": True}, {"online": True}):
+        status = bridge.call("checkUpdates", args)["data"]
+        assert status["status"] == "unavailable" and status["reason"] == "disabled"
+    opened = []
+    monkeypatch.setattr(os, "startfile", opened.append)
+    assert not bridge.call("openReleases", {"url": "https://other.test/"})["ok"]
+    assert bridge.call("openReleases") == {"ok": True, "data": True}
+    assert opened == ["https://github.com/glutamate-coder/DataLab/releases"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_update_check_uses_public_releases_without_model_or_project_data(tmp_path, monkeypatch):
+    from lab.desktop import Bridge
+
+    bridge = Bridge(Settings(tmp_path))
+    bridge._cfg.v.update(model="private-model", url="https://private.test/")
+    versions = [
+        {"tag_name": "v88.10.1", "prerelease": True, "html_url": "https://other.test/"},
+        {"tag_name": "v88.9.7"},
+        {"tag_name": "v99.0.0", "draft": True},
+        {"tag_name": "v99.1.2-rc1"},
+        {"tag_name": "v99.2.3\n"},
+        None,
+    ]
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        assert method == "GET" and url == "https://api.github.com/repos/glutamate-coder/DataLab/releases"
+        assert kwargs["follow_redirects"] is False and kwargs["timeout"] <= 5
+        assert "Authorization" not in kwargs["headers"]
+        assert "private" not in str(kwargs) and "params" not in kwargs
+        yield httpx.Response(200, json=versions)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    available = bridge.call("checkUpdates")["data"]
+    assert available["status"] == "available" and available["latest"] == "88.10.1"
+    assert "other.test" not in str(available)
+    versions[:] = [{"tag_name": "v0.0.1"}]
+    assert bridge.call("checkUpdates", {"online": True})["data"] == available
+    current = bridge.call("checkUpdates", {"manual": True})["data"]
+    assert current["status"] == "current" and current["latest"] == "0.0.1"
+    versions[:] = [{"tag_name": "v" + current["version"]}]
+    assert bridge.call("checkUpdates", {"manual": True})["data"]["status"] == "current"
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        httpx.Response(302, headers={"Location": "https://other.test/"}),
+        httpx.Response(403, text="PRIVATE_INFO"),
+        httpx.Response(200, text="PRIVATE_INFO"),
+        httpx.Response(200, json={"tag_name": "v99.0.0"}),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json=[{"tag_name": "v1.2.3", "draft": True}]),
+    ],
+)
+def test_unusable_release_list_does_not_claim_current(tmp_path, monkeypatch, bad):
+    from lab.desktop import Bridge
+
+    @contextmanager
+    def stream(*args, **kwargs):
+        yield bad
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    data = Bridge(Settings(tmp_path)).call("checkUpdates")["data"]
+    assert data["status"] == "unavailable" and data["reason"] == "service"
+    assert data["latest"] is None and "PRIVATE_INFO" not in str(data)
+
+
+def test_offline_check_does_not_lock_bridge_and_recovers_on_reconnect(tmp_path, monkeypatch):
+    from lab import desktop
+
+    bridge = desktop.Bridge(Settings(tmp_path))
+    started, resume = threading.Event(), threading.Event()
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            assert resume.wait(5)
+            raise httpx.ConnectTimeout("PRIVATE_INFO")
+        return (99, 0, 0)
+
+    monkeypatch.setattr(desktop, "_latest_release", fetch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        work = pool.submit(bridge.call, "checkUpdates")
+        try:
+            assert started.wait(2)
+            assert pool.submit(bridge.call, "finishOnboarding").result(timeout=2)["ok"]
+        finally:
+            resume.set()
+        data = work.result(timeout=2)["data"]
+    assert data["status"] == "unavailable" and data["reason"] == "network"
+    assert "PRIVATE_INFO" not in str(data)
+    assert bridge.call("checkUpdates")["data"] == data and len(calls) == 1
+    assert bridge.call("checkUpdates", {"online": True})["data"]["status"] == "available"
+    assert len(calls) == 2
+
+
+def test_automatic_update_checks_share_results_until_due(tmp_path, monkeypatch):
+    from lab import desktop
+
+    bridge = desktop.Bridge(Settings(tmp_path))
+    now = 0
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic=lambda: now))
+    versions = iter(((0, 0, 1), None, (99, 0, 0)))
+    monkeypatch.setattr(desktop, "_latest_release", lambda: next(versions))
+
+    def status():
+        return bridge.call("checkUpdates")["data"]["status"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        checks = [pool.submit(status) for _ in range(4)]
+        assert all(check.result(timeout=2) == "current" for check in checks)
+    now += 6 * 3600 - 1
+    assert status() == "current"
+    now += 1
+    assert status() == "unavailable"
+    now += 59
+    assert status() == "unavailable"
+    now += 1
+    assert status() == "available"
 
 
 def test_onboarding_is_local_persistent_and_separate_from_projects(tmp_path, monkeypatch):

@@ -1,30 +1,78 @@
 import json
 import shutil
 import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
-from lab import examples, runner
+from lab import runner
 from lab.agent import Agent
 from lab.project import Project
 from lab.sandbox import Cancelled, isolation
 
-from .scenarios import scripted_client
+from .path_fixtures import use_installed_runtime
+from .scenarios import make_trials, scripted_client
 
 
 @pytest.fixture(scope="module")
 def study(tmp_path_factory):
     root = tmp_path_factory.mktemp("study")
-    examples.make(root)
+    make_trials(root)
     return Project(root, scripted_client(root / "localsettings"))
 
 
+def _survey():
+    rng = np.random.default_rng(42)
+    x = rng.normal(0, 1, 150)
+    q = np.rint(3 + x[:, None] + rng.normal(0, 0.8, (150, 5))).clip(1, 5).astype(int)
+    q[:, 2] = 6 - q[:, 2]
+    frame = pd.DataFrame(q, columns=["q1", "q2", "q3", "q4", "q5"])
+    frame["wellbeing"] = np.round(65 + 9 * x + rng.normal(0, 6, 150), 1)
+    return frame
+
+
+def _prices():
+    changes = np.random.default_rng(42).normal(0.0004, 0.015, 240)
+    return pd.DataFrame(
+        {
+            "date": pd.bdate_range("2025-01-02", periods=240),
+            "close": (100 * np.exp(changes.cumsum())).round(2),
+        }
+    )
+
+
+def _events():
+    rows = []
+    for user in range(500):
+        start = datetime(2025, 6, 1) + timedelta(days=user % 8)
+        rows.append((user, "访问", start))
+        if user < 275:
+            rows.append((user, "注册", start + timedelta(minutes=5)))
+        if user < 108:
+            rows.append((user, "付费", start + timedelta(hours=1)))
+        if user >= 327:
+            rows.append((user, "访问", start + timedelta(days=1)))
+    return pd.DataFrame(rows, columns=["user_id", "event", "time"])
+
+
 def select(p, i):
-    p.info["selected"] = [dict(path=p.files[i]["path"], key="")]
+    # Materialize only the input needed by this test, independent of catalog order.
+    if i == 0:
+        path = p.files[0]["path"]
+    else:
+        name, build = {1: ("survey", _survey), 2: ("prices", _prices), 3: ("events", _events)}[i]
+        path = f"data/{name}.csv"
+        file = p.root / path
+        if not file.exists():
+            file.parent.mkdir(exist_ok=True)
+            build().to_csv(file, index=False)
+            p.refresh()
+    p.info["selected"] = [dict(path=path, key="")]
 
 
 def calculate(p, n):
@@ -33,72 +81,72 @@ def calculate(p, n):
     return result["result"]["metrics"]
 
 
-def test_all_cases(study):
-    p = study
-    for index in range(4):
-        select(p, index)
-        question = p.suggest()[0]["question"]
-        node = p.draft(question)
-        assert node["status"] == "pending" and not node.get("folder")
-        values = calculate(p, node)
-        df = p.load(p.info["selected"][0])[0]
-        dest = p.folder(node)
-        for file in [
-            "analysis.py",
-            "run.json",
-            "分析报告.md",
-            "tables/table_1.xlsx",
-            "tables/table_1.csv",
-            "figures/chart_1.json",
-            "uv.lock",
-            "body.py",
-        ]:
-            assert (dest / file).stat().st_size > 20
-        assert len(node["evidence"]) == len(node["ops"]) > 1
-        assert not any(
-            "api_key" in k.lower() for k in json.loads((dest / "run.json").read_text("utf8"))
+@pytest.mark.parametrize("index", range(4), ids=["trials", "survey", "prices", "events"])
+def test_all_cases(tmp_path, monkeypatch, index):
+    use_installed_runtime(monkeypatch, tmp_path)
+    if index == 0:
+        make_trials(tmp_path)
+    p = Project(tmp_path, scripted_client(tmp_path / "localsettings"))
+    select(p, index)
+    question = p.suggest()[0]["question"]
+    node = p.draft(question)
+    assert node["status"] == "pending" and not node.get("folder")
+    values = calculate(p, node)
+    df = p.load(p.info["selected"][0])[0]
+    dest = p.folder(node)
+    for file in [
+        "analysis.py",
+        "run.json",
+        "分析报告.md",
+        "tables/table_1.xlsx",
+        "tables/table_1.csv",
+        "figures/chart_1.json",
+        "uv.lock",
+        "body.py",
+    ]:
+        assert (dest / file).stat().st_size > 20
+    assert len(node["evidence"]) == len(node["ops"]) > 1
+    assert not any(
+        "api_key" in k.lower() for k in json.loads((dest / "run.json").read_text("utf8"))
+    )
+    if index == 0:
+        diff = []
+        for _, sub in df[df.correct.eq(1)].groupby("subject"):
+            avg = lambda x: sum(x) / len(x)
+            diff.append(
+                avg(sub.loc[sub.condition.eq("有提示"), "rt_ms"])
+                - avg(sub.loc[sub.condition.eq("无提示"), "rt_ms"])
+            )
+        assert values["t"] == pytest.approx(np.mean(diff) / stats.sem(diff))
+        assert values["平均差值 (ms)"] == pytest.approx(-34.85580791)
+        assert values["配对人数"] == 48
+    elif index == 1:
+        df = df.copy()
+        df["q3"] = 6 - df.q3
+        cov = df.iloc[:, :5].cov().values
+        assert values["Cronbach α"] == pytest.approx(1.25 * (1 - cov.trace() / cov.sum()))
+        assert values["Pearson r"] == pytest.approx(
+            np.corrcoef(df.iloc[:, :5].mean(axis=1), df.wellbeing)[0, 1]
         )
-        if index == 0:
-            diff = []
-            for _, sub in df[df.correct.eq(1)].groupby("subject"):
-                avg = lambda x: sum(x) / len(x)
-                diff.append(
-                    avg(sub.loc[sub.condition.eq("有提示"), "rt_ms"])
-                    - avg(sub.loc[sub.condition.eq("无提示"), "rt_ms"])
-                )
-            assert values["t"] == pytest.approx(np.mean(diff) / stats.sem(diff))
-            assert values["平均差值 (ms)"] == pytest.approx(-34.85580791)
-            assert values["配对人数"] == 48
-        elif index == 1:
-            df = df.copy()
-            df["q3"] = 6 - df.q3
-            cov = df.iloc[:, :5].cov().values
-            assert values["Cronbach α"] == pytest.approx(1.25 * (1 - cov.trace() / cov.sum()))
-            assert values["Pearson r"] == pytest.approx(
-                np.corrcoef(df.iloc[:, :5].mean(axis=1), df.wellbeing)[0, 1]
-            )
-        elif index == 2:
-            assert values["累计收益 (%)"] == pytest.approx(
-                100 * (np.prod(df.close.values[1:] / df.close.values[:-1]) - 1)
-            )
-            assert values["交易日"] == 240
-        else:
-            assert values == {
-                "访问人数": 500,
-                "注册人数": 275,
-                "付费人数": 108,
-                "次日留存 (%)": pytest.approx(34.6),
-            }
+    elif index == 2:
+        assert values["累计收益 (%)"] == pytest.approx(
+            100 * (np.prod(df.close.values[1:] / df.close.values[:-1]) - 1)
+        )
+        assert values["交易日"] == 240
+    else:
+        assert values == {
+            "访问人数": 500,
+            "注册人数": 275,
+            "付费人数": 108,
+            "次日留存 (%)": pytest.approx(34.6),
+        }
 
 
 def test_history_and_branches(study, tmp_path):
     p = study
     select(p, 0)
-    first = (
-        next(n for n in p.info["nodes"] if n.get("result")) if p.info["nodes"] else p.draft("反应时间")
-    )
-    if not first.get("result"):
-        calculate(p, first)
+    first = p.draft("反应时间")
+    calculate(p, first)
     count = len(p.info["nodes"])
     p.chat(first["id"], "为什么用这个方法？")
     assert len(p.info["nodes"]) == count

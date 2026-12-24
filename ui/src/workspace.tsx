@@ -893,6 +893,8 @@ export function Assistant() {
     setP,
     setError,
     chat,
+    activeChat,
+    chatIsCurrent,
     updateChat,
     setQuote,
     task,
@@ -909,6 +911,8 @@ export function Assistant() {
   const n = node?.incomplete ? null : node
   const [action, setAction] = useState<any>()
   const { text: msg = '', quote, pending: waiting, error: sendError, cancelled } = chat
+  const locked = !!activeChat || (!n && exploration.pending)
+  const persisted = waiting && n?.messages.some((m) => m.request_id === waiting.id)
   const activeStep = p.slice?.at.run_id === n?.id ? p.slice?.at.op_id : n?.ops?.at(-1)?.id
   const end = useRef<HTMLDivElement>(null)
   const suggested = exploration.items?.length || 0
@@ -918,40 +922,48 @@ export function Assistant() {
     n?.id,
     activeStep,
     n?.messages?.length,
-    waiting,
+    waiting?.id,
+    waiting?.cancelling,
     sendError,
     exploration.task_id,
     exploration.pending,
   ])
   const send = async (text: string) => {
-    if (!text.trim() || waiting) return
+    if (!text.trim() || locked) return
     if (!cfg.enabled) return setModal('settings')
-    if (!n && exploration.pending) return
     if (!n && !p.selected.length)
       return setError(t('请先选择参与分析的数据文件', 'Select at least one input file first.'))
     const value = (quote ? t('[引用 ', '[Quote ') + quote.text + '] ' : '') + text.trim()
-    if (!n) {
-      overview()
-      if (await exploration.explore(value, true)) updateChat({ text: '', quote: null })
-      return
-    }
-    const at =
-      (quote && quote.at) || (p.slice?.at.run_id === n.id ? p.slice.at : { run_id: n.id })
+    const at = n && (quote?.at || (p.slice?.at.run_id === n.id ? p.slice.at : { run_id: n.id }))
     const instance = p.instance
     const request_id = crypto.randomUUID()
-    updateChat({ pending: request_id, error: '', cancelled: false })
+    // A quote may refer to a different step. Return to the draft's own step
+    // when reopening this pending conversation from elsewhere in the project.
+    const pending = { id: request_id, value, at: n && { run_id: n.id, op_id: activeStep } }
+    if (!updateChat({ pending, error: '', cancelled: false })) return
+    const finish = (patch) => updateChat({ pending: undefined, ...patch }, request_id)
+    if (!n) {
+      overview()
+      await exploration.explore(value, true, (result) => {
+        if (result.status === 'cancelled') finish({ cancelled: true })
+        else if (result.status === 'failed') finish({ error: result.error })
+        else finish({ text: '', quote: null })
+      })
+      return
+    }
     try {
       const reply = await api('chat', { node_id: n.id, text: value, at, instance, request_id })
       if (reply?.cancelled) {
-        updateChat({ pending: false, cancelled: true })
+        finish({ cancelled: true })
         return
       }
     } catch (e: any) {
-      updateChat({ pending: false, error: e.message })
+      finish({ error: e.message })
       return
     }
-    // A failed refresh after an accepted message must not invite a duplicate send.
-    updateChat({ pending: false, text: '', quote: null, error: '' })
+    // Keep the user bubble visible until the persisted pair replaces it.
+    if (!updateChat({ pending: { ...pending, accepted: true }, text: '', quote: null }, request_id))
+      return
     try {
       const next = await api('state')
       setP((prev) =>
@@ -968,6 +980,38 @@ export function Assistant() {
           'Your follow-up was sent. Reopen this project to refresh the conversation.',
         ),
       )
+    } finally {
+      finish({ error: '' })
+    }
+  }
+  const cancelMessage = async () => {
+    if (!waiting || waiting.cancelling || waiting.accepted) return
+    const { id } = waiting
+    const patch = (values) => updateChat({ pending: { ...waiting, ...values } }, id)
+    if (!patch({ cancelling: true, cancelError: '' })) return
+    try {
+      if (!n) {
+        await exploration.cancelAssistant()
+        return
+      }
+      // Cancellation can reach the bridge before the request is registered.
+      while (chatIsCurrent(id)) {
+        const result = await api('cancelChat', { request_id: id })
+        if (result?.cancelled) {
+          updateChat({ pending: undefined, cancelled: true }, id)
+          return
+        }
+        if (result?.cancelled === false) {
+          patch({ accepted: true })
+          return
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 180))
+      }
+    } catch (e: any) {
+      patch({
+        cancelling: false,
+        cancelError: e.message || t('未能取消，请重试。', 'Couldn’t cancel. Try again.'),
+      })
     }
   }
   const apply = (m) => {
@@ -1058,7 +1102,7 @@ export function Assistant() {
         </span>
       </div>
       <div className="thread">
-        {cfg.enabled && (n ? !n.messages.length && !waiting : !exploration.fromAssistant) && (
+        {cfg.enabled && !waiting && (n ? !n.messages.length : !exploration.fromAssistant) && (
           <p className="botIntro">
             {n
               ? t(
@@ -1077,7 +1121,7 @@ export function Assistant() {
             <span>{t('配置 AI 接口 ↗', 'Set up AI ↗')}</span>
           </button>
         )}
-        {!n && !exploration.fromAssistant && (
+        {!n && !waiting && !exploration.fromAssistant && (
           <div className="suggestions">
             <button onClick={() => setView('background')}>
               {t('整理项目背景', 'Edit project background')} <BookOpen size={14} />
@@ -1087,7 +1131,7 @@ export function Assistant() {
             </button>
           </div>
         )}
-        {!n && exploration.fromAssistant && (
+        {!n && !waiting && exploration.fromAssistant && (
           <>
             <div className="bubble user">{exploration.direction}</div>
             <div className="bubble assistant" role="status">
@@ -1184,10 +1228,33 @@ export function Assistant() {
             )}
           </div>
         ))}
-        {waiting && <ChatProgress key={waiting} requestId={waiting} />}
+        {waiting && !persisted && (
+          <>
+            <div className="bubble user">
+              <Md userMessage>{waiting.value}</Md>
+            </div>
+            <ChatProgress
+              key={waiting.id}
+              request={waiting}
+              onCancel={cancelMessage}
+              exploration={n ? undefined : exploration}
+            />
+          </>
+        )}
+        {activeChat && !waiting && (
+          <button
+            className="link mt-2"
+            onClick={() => (activeChat.at ? selectPath(activeChat.at) : overview())}
+          >
+            {t('返回正在等待回复的对话', 'Return to the pending conversation')}
+            <ArrowRight size={14} />
+          </button>
+        )}
         {cancelled && (
           <p role="status" className="muted">
-            {t('已取消追问，输入已保留。', 'Cancelled. Your draft is still here.')}
+            {n
+              ? t('已取消追问，输入已保留。', 'Cancelled. Your draft is still here.')
+              : t('已取消探索，输入已保留。', 'Exploration cancelled. Your draft is still here.')}
           </p>
         )}
         {sendError && (
@@ -1199,7 +1266,7 @@ export function Assistant() {
         <div ref={end} />
       </div>
       <div className="composer">
-        {!!quote && (
+        {!!quote && !waiting && (
           <button className="quote" onClick={() => setQuote('')}>
             <span className="truncate">{quote.text}</span>
             <X size={13} />
@@ -1208,12 +1275,14 @@ export function Assistant() {
         <textarea
           rows={3}
           placeholder={
-            n
-              ? t('追问当前分析…', 'Ask about this analysis…')
-              : t('输入探索方向…', 'Enter a topic to explore…')
+            locked
+              ? t('等待回复中…', 'Waiting for a reply…')
+              : n
+                ? t('追问当前分析…', 'Ask about this analysis…')
+                : t('输入探索方向…', 'Enter a topic to explore…')
           }
-          value={msg}
-          disabled={!!waiting}
+          value={waiting ? '' : msg}
+          disabled={locked}
           onChange={(e) => updateChat({ text: e.target.value, error: '', cancelled: false })}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1226,6 +1295,7 @@ export function Assistant() {
           <button
             className="icon"
             title={t('添加文件', 'Add files')}
+            disabled={locked}
             onClick={() => setModal('import')}
           >
             <Paperclip />
@@ -1234,7 +1304,7 @@ export function Assistant() {
           <button
             className="send"
             title={t('发送', 'Send')}
-            disabled={!msg.trim() || !!waiting || (!n && exploration.pending)}
+            disabled={!msg.trim() || locked}
             onClick={() => send(msg)}
           >
             <ArrowUp />

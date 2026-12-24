@@ -6,7 +6,6 @@ import {
   Building2,
   Activity,
   ChevronRight,
-  FlaskConical,
   ChartNoAxesCombined,
 } from 'lucide-react'
 import { format, Modal, useLab } from './common'
@@ -67,16 +66,8 @@ export function ExampleList() {
       <p className="caseHint">
         {available.length
           ? t('查看示例无需调用模型。', 'View saved results in Chinese without a model call.')
-          : t(
-              '未安装示例。可用合成数据练习。',
-              'No examples installed. Try the practice data below.',
-            )}
+          : t('未安装示例。', 'No examples installed.')}
       </p>
-      <button className="link text-sm mt-3" onClick={() => open({ demo: true })}>
-        <FlaskConical size={15} />
-        <span>{t('打开示例项目', 'Open practice project')}</span>
-        {t('（本机生成练习数据）', ' (locally generated practice data)')}
-      </button>
     </section>
   )
 }

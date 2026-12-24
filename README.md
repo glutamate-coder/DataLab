@@ -3,13 +3,15 @@
 <p align="center"><strong>看懂 AI 怎么分析数据，回到任意一步，换个思路继续。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.2/DataLab-0.2.2-Setup-Windows.exe"><strong>下载 Windows 安装版</strong></a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.2/DataLab-0.2.2-preview-cc0-win-x64-arm64-cf0697ce6c9f.zip">免安装 ZIP</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-Setup-Windows.exe"><strong>下载 Windows 安装版</strong></a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-preview-cc0-win-x64-arm64-a6b19dcc9250.zip">免安装 ZIP</a>&emsp;
   <a href="#快速上手">快速上手</a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/tag/v0.2.2">v0.2.2 预览版</a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.2/DataLab-0.2.2-source.zip">源码包</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/tag/v0.2.6">v0.2.6 预览版</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-source.zip">源码包</a>&emsp;
   <a href="LICENSE">MIT</a>
 </p>
+
+**0.2.6 更新**　右侧对话支持取消并恢复原文，运行框直接显示装库进度。在「设置 → 关于」可以查看当前版本，联网后自动检查更新。
 
 **DataLab 是一款用于探索性数据分析的开源 Windows 桌面应用。** 打开本地文件夹，勾选数据，用自己的话提问。AI 会给出一份可以逐步检查和修改的分析方案。你确认后，AI 编写 Python 脚本，DataLab 在本机运行，并把图表、数据和解释放回对应的步骤。
 
@@ -64,6 +66,6 @@
 
 ---
 
-Windows x64 和 Windows 11 ARM64 共用同一个安装包。ARM64 通过系统的 x64 仿真运行，尚未在 ARM64 设备上实测。不支持 32 位 Windows。首次启动联网准备 Python 和依赖，缺少 WebView2 时自动补装。预览版未签名，请核对 [SHA-256 校验清单](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.2/SHA256SUMS.txt)。使用远程模型时，问题、字段和统计摘要等会发送给服务商，可能产生费用。
+Windows x64 和 Windows 11 ARM64 共用同一个安装包。ARM64 通过系统的 x64 仿真运行，尚未在 ARM64 设备上实测。不支持 32 位 Windows。首次启动联网准备 Python 和依赖，缺少 WebView2 时自动补装。预览版未签名，请用同一版本的 SHA-256 清单核对下载文件。上方下载链接对应 [0.2.6 校验清单](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/SHA256SUMS.txt)。使用远程模型时，问题、字段和统计摘要等会发送给服务商，可能产生费用。
 
 [安装与启动](docs/windows-quickstart.md)　　[使用指南](docs/guide.md)　　[两个入门示例](examples/README.md)　　[隐私与模型费用](docs/privacy.md)　　[参与开发](CONTRIBUTING.md)

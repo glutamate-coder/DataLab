@@ -182,11 +182,11 @@ export function ExplorationRecord({
 
 // The parent keeps the request ID in the step's in-memory chat draft. Navigating away
 // detaches this viewer only. Returning to that step resumes polling the same request.
-export function ChatProgress({ requestId }) {
+export function ChatProgress({ request, onCancel, exploration }) {
+  const requestId = request.id
   const [progress, set] = useState<any>()
-  const [stopping, stop] = useState(false)
-  const [error, setError] = useState('')
   useEffect(() => {
+    if (!request.at || request.cancelling || request.accepted) return
     let live = true
     let timer: number
     const poll = async () => {
@@ -204,19 +204,8 @@ export function ChatProgress({ requestId }) {
       live = false
       window.clearTimeout(timer)
     }
-  }, [requestId])
-  const cancel = async () => {
-    stop(true)
-    setError('')
-    try {
-      const result = await api('cancelChat', { request_id: requestId })
-      if (!result?.cancelled) stop(false)
-    } catch (e: any) {
-      stop(false)
-      setError(e.message || t('未能取消，请重试。', 'Couldn’t cancel. Try again.'))
-    }
-  }
-  const cancelling = stopping || progress?.cancelled
+  }, [requestId, request.at, request.cancelling, request.accepted])
+  const cancelling = request.cancelling || progress?.cancelled || exploration?.cancelling
   return (
     <section className="chatProgress">
       <div className="row gap-2">
@@ -224,19 +213,26 @@ export function ChatProgress({ requestId }) {
         <span role="status">
           {cancelling
             ? t('正在取消…', 'Cancelling…')
-            : systemText(progress?.stage) || t('正在查阅项目…', 'Reviewing project…')}
+            : request.accepted
+              ? t('正在加载回复…', 'Loading reply…')
+              : systemText(progress?.stage || exploration?.stage) ||
+                t('正在准备回复…', 'Preparing a reply…')}
         </span>
-        <button className="link ml-auto shrink-0" disabled={!!cancelling} onClick={cancel}>
+        <button
+          className="link ml-auto shrink-0"
+          disabled={!!cancelling || request.accepted}
+          onClick={onCancel}
+        >
           <Square size={11} />
           {t('取消', 'Cancel')}
         </button>
       </div>
-      {error && (
+      {request.cancelError && (
         <p className="warning" role="alert">
-          {systemText(error)}
+          {systemText(request.cancelError)}
         </p>
       )}
-      <ExplorationRecord record={progress?.exploration} pending />
+      {!cancelling && <ExplorationRecord record={progress?.exploration} pending />}
     </section>
   )
 }

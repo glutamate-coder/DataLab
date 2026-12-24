@@ -122,8 +122,10 @@ const messages: Record<string, string> = {
   '请检查系统提示词，每项均应为文本。': 'Check the system prompts. Each entry must be text.',
   '配置未保存，原凭据未能恢复，请检查 Windows 凭据管理器。':
     'Settings were not saved and the previous credential could not be restored. Check Windows Credential Manager.',
-  '配置未保存。请检查设置目录权限及 Windows 凭据管理器。':
-    'Settings were not saved. Check settings folder permissions and Windows Credential Manager.',
+  '配置未保存。无法写入设置文件，请检查目录权限或文件是否被占用。':
+    'Could not write the settings file. Check folder permissions and whether the file is in use.',
+  '配置未保存。无法更新 Windows 凭据，请检查凭据管理器。':
+    'Settings were not saved. Could not update the Windows credential. Check Credential Manager.',
   '请先在设置中启用模型，再使用 AI 分析。': 'Enable a model in Settings before using AI analysis.',
   '请先启用 AI 接口': 'Enable a model in Settings first.',
   '模型服务连接失败，请检查网络及 API 地址。':

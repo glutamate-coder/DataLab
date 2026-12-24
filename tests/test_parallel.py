@@ -5,11 +5,11 @@ from types import MethodType
 
 import pytest
 
-from lab import examples, runner, sandbox
+from lab import runner, sandbox
 from lab.project import Project
 from lab.tasks import CodeTimer, estimate
 
-from .scenarios import scripted_bridge
+from .scenarios import make_trials, scripted_bridge
 from .test_selection import fixture
 
 
@@ -77,10 +77,186 @@ def test_timer_excludes_model_and_export():
 
 
 def setup(tmp_path):
-    examples.make(tmp_path)
+    make_trials(tmp_path)
+    # Selection changes during a pending exploration need a second input.
+    (tmp_path / "data" / "other.csv").write_text("value\n1\n", encoding="utf8")
     b = scripted_bridge(tmp_path / "app")
     p = b._p = Project(tmp_path, b._agent)
     return b, p
+
+
+@pytest.mark.parametrize("extra,fail_index", [([], False), (["idna==3.10"], True), (["idna==3.10"], False)])
+def test_environment_mirror_fallback_and_project_progress(tmp_path, monkeypatch, extra, fail_index):
+    bridge, project = setup(tmp_path)
+    runtime = runner.select_environment(project.runtime, extra)
+    source = (runner.BASE / "uv.lock").read_bytes()
+    calls = []
+
+    def execute(args, cwd, env, report):
+        operation = args[1]
+        item, = bridge.pulse()["preparations"]
+        assert item["extras"] == extra
+        assert runner.preparations(tmp_path / "other" / ".workbench") == []
+        calls.append((operation, item["source"]))
+        assert "--no-build" in args
+        lock = cwd / "uv.lock"
+        if operation == "lock":
+            if item["source"] == "mirror" and fail_index:
+                raise RuntimeError("index unavailable")
+            assert ("tuna" in args[args.index("--index-url") + 1]) == (not fail_index)
+        else:
+            assert "--locked" in args
+            assert Path(env["UV_PROJECT_ENVIRONMENT"]) == runtime / ".venv"
+            if item["source"] == "mirror":
+                assert b"mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/" in lock.read_bytes()
+                report("Downloading scipy (35.0MiB)")
+                report(" Downloaded scipy")
+                assert bridge.pulse()["preparations"][0]["percent"] > 20
+                raise RuntimeError("download interrupted")
+            assert lock.read_bytes() == source
+            report("Prepared 36 packages in 1m")
+            assert bridge.pulse()["preparations"][0]["step"] == 4
+
+    monkeypatch.setattr(runner, "_run_uv", execute)
+    runner.prepare(runtime, extra)
+    expected = [("lock", "mirror")] if extra else []
+    expected.append(("lock", "official") if fail_index else ("sync", "mirror"))
+    assert calls == expected + [("sync", "official")]
+    assert (runtime / "uv.lock").read_bytes() == source
+    assert bridge.pulse()["preparations"] == []
+
+
+def test_environment_estimate_handles_retries_and_stalls():
+    clock = [0]
+    progress = runner.InstallProgress([], clock=lambda: clock[0])
+    progress.start("sync", "mirror", 100)
+    progress.observe("Downloading scipy (35.0MiB)")
+    clock[0] = 12
+    progress.observe(" Downloaded scipy")
+    first = progress.snapshot()
+    assert 20 < first["percent"] < 85 and first["remaining"] > 0
+    progress.start("sync", "official", 100)
+    progress.observe("Downloading scipy (35.0MiB)")
+    clock[0] = 25
+    progress.observe(" Downloaded scipy")
+    assert progress.snapshot()["percent"] == first["percent"]
+    clock[0] += 120
+    assert progress.snapshot()["remaining"] is None
+    progress.observe("Checked 42 packages in 4ms")
+    assert 85 <= progress.snapshot()["percent"] < 100
+
+
+def _wait_for_cards(bridge, ready):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        pulse = bridge.pulse()
+        if ready(pulse["jobs"]):
+            return pulse
+        time.sleep(0.01)
+    pytest.fail("等待运行卡更新超时")
+
+
+def test_run_cards_follow_only_their_install_including_waiters(tmp_path, monkeypatch):
+    left, right = tmp_path / "left", tmp_path / "right"
+    left.mkdir()
+    right.mkdir()
+    bridge, p = setup(left)
+    _, other = setup(right)
+    first, waiting = (p.draft(question)["id"] for question in ("首次运行", "一起运行"))
+    separate = other.draft("另一项目")["id"]
+    ready, release = threading.Event(), threading.Event()
+
+    def install(runtime, raw, resolve, repair, view):
+        package = "numpy" if runtime == p.runtime else "pandas"
+        view.start("sync", "mirror", 100)
+        view.observe(f"Downloading {package} (15.0MiB)")
+        if runtime == p.runtime:
+            ready.set()
+        assert release.wait(10)
+        raise RuntimeError("stop after simulated installation")
+
+    monkeypatch.setattr(runner, "_install", install)
+    unrelated = runner.select_environment(p.runtime, ["idna"])
+    try:
+        with runner._track_install(unrelated, ["idna"]):
+            bridge._tasks.submit(p, first, [])
+            assert ready.wait(5)
+            bridge._tasks.submit(p, waiting, [])
+            bridge._tasks.submit(other, separate, [])
+            pulse = _wait_for_cards(
+                bridge,
+                lambda jobs: len(jobs) == 3 and all(
+                    (j.get("preparation") or {}).get("package") for j in jobs
+                ),
+            )
+            cards = {j["id"]: j["preparation"] for j in pulse["jobs"]}
+            assert cards[first]["package"] == cards[waiting]["package"] == "numpy"
+            assert cards[separate]["package"] == "pandas"
+            assert set(cards[first]) == set(runner.InstallProgress([]).snapshot())
+            assert [i["extras"] for i in pulse["preparations"]] == [["idna"], []]
+            assert bridge.cancel(waiting)
+            cards = {j["id"]: j.get("preparation") for j in bridge.pulse()["jobs"]}
+            assert cards[waiting] is None and cards[first]["package"] == "numpy"
+    finally:
+        release.set()
+        _wait_for_cards(bridge, lambda jobs: not jobs)
+    assert not bridge.pulse()["preparations"]
+
+
+def test_unrelated_install_never_leaks_into_a_run_card(tmp_path, monkeypatch):
+    bridge, p = setup(tmp_path)
+    node = p.draft("正在计算")
+    snapshots = []
+
+    def run(worker, node_id, cancel, log, meter):
+        log("准备独立的 Python 3.12 环境")
+        runner.prepare(worker.runtime)
+        # A separate installation starts after our preparation has already ended.
+        with runner._track_install(worker.runtime, []):
+            snapshots.append(bridge.pulse())
+            with meter.measure():
+                snapshots.append(bridge.pulse())
+
+    monkeypatch.setattr(Project, "run_reserved", run)
+    monkeypatch.setattr(runner, "_install", lambda *args: None)
+    bridge._tasks.submit(p, node["id"], [])
+    _wait_for_cards(bridge, lambda jobs: not jobs)
+    assert len(snapshots) == 2
+    for pulse in snapshots:
+        assert pulse["preparations"] and pulse["jobs"][0].get("preparation") is None
+
+
+def test_environment_failure_preserves_lock_and_ends_progress(tmp_path, monkeypatch):
+    bridge, project = setup(tmp_path)
+
+    def reject(*args):
+        raise RuntimeError("unreachable")
+
+    monkeypatch.setattr(runner, "_run_uv", reject)
+    with pytest.raises(RuntimeError, match="unreachable"):
+        runner.prepare(project.runtime)
+    assert not bridge.pulse()["preparations"]
+    assert not (project.runtime / "approved.json").exists()
+    assert (project.runtime / "uv.lock").read_bytes() == (runner.BASE / "uv.lock").read_bytes()
+
+
+def test_interrupted_repair_retries_once_even_with_numpy(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    calls = []
+
+    def execute(*args):
+        calls.append(args[0][1])
+        if len(calls) in (2, 3):
+            raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(runner, "_run_uv", execute)
+    runner.prepare(runtime)
+    (runtime / ".venv/Lib/site-packages/numpy").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        runner.prepare(runtime, repair=True)
+    runner.prepare(runtime)
+    runner.prepare(runtime)
+    assert calls == ["sync"] * 4
 
 
 def test_parallel_and_isolated_folders(tmp_path, monkeypatch):

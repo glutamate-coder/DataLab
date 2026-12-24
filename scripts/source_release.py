@@ -63,7 +63,7 @@ REQUIRED = frozenset(
             "lab",
             """
         __init__ adaptive agent artifacts capacity comparison context contracts dataio datasets
-        desktop drafts examples explore history inquiry labels library operations paths previews probe project
+        desktop drafts explore history inquiry labels library operations paths previews probe project
         proposals purge recycle redraw retained retry runner sandbox script_batches sharing showcase tasks
     """,
             ".py",
@@ -83,7 +83,7 @@ REQUIRED = frozenset(
         *_names(
             "ui/src",
             """
-        analysis common DataPreview Drafts Exploration GettingStarted HistoryActions HistoryTree InputReview jobs LayoutStatus main PathCompare
+        About analysis common DataPreview Drafts Exploration GettingStarted HistoryActions HistoryTree InputReview jobs LayoutStatus main PathCompare
         PathView PlanEditor ProjectFacts SaveDataset Showcase workspace
     """,
             ".tsx",
@@ -98,7 +98,7 @@ REQUIRED = frozenset(
         test_model_only test_operations test_parallel test_paths test_probe_session test_proposals test_provider_settings test_publication
         test_purge test_recycle test_release_bundle test_result_contracts test_retained test_sandbox test_save_dataset
         test_script_batches test_script_retry test_selection test_showcase test_showcase_values test_source_release
-        test_user_journeys test_workflow ui_adaptive ui_chart_layout ui_data ui_drafts ui_exploration ui_history ui_language ui_input_review ui_journeys ui_layout_repair
+        test_user_journeys test_workflow ui_adaptive ui_chart_layout ui_data ui_drafts ui_exploration ui_history ui_install ui_language ui_input_review ui_journeys ui_layout_repair
         ui_long_history ui_paths ui_provider ui_redraw_drafts ui_responsive ui_showcase ui_smoke ui_startup
     """,
             ".py",

@@ -18,6 +18,7 @@ from . import adaptive, capacity, contracts
 from .contracts import ModelReplyError
 from .labels import brief, clean, label_limit
 from .runner import safe_package, save
+from .sandbox import Cancelled
 
 APP = Path(os.environ["LOCALAPPDATA"]) / "DataLab"
 PING = '仅返回 {"ok":true}，不添加任何字段或说明。'
@@ -259,10 +260,18 @@ def _credential(target):
         raise ValueError("无法读取 Windows 凭据，请检查凭据管理器。") from None
 
 
-def _write_credential(target, raw):
+def _credential_text(raw):
+    # CredWrite takes text, while CredRead returns UTF-16LE bytes. Keys are
+    # printable ASCII, so a NUL distinguishes this from legacy UTF-8 blobs.
+    if raw is None or isinstance(raw, str):
+        return raw
+    return raw.decode("utf-16-le" if b"\x00" in raw else "utf8")
+
+
+def _write_credential(target, key):
     import win32cred
 
-    if raw is None:
+    if key is None:
         try:
             win32cred.CredDelete(target, win32cred.CRED_TYPE_GENERIC)
         except Exception as err:
@@ -274,7 +283,7 @@ def _write_credential(target, raw):
                 "Type": win32cred.CRED_TYPE_GENERIC,
                 "TargetName": target,
                 "UserName": "DataLab",
-                "CredentialBlob": raw,
+                "CredentialBlob": key,
                 "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
             },
             0,
@@ -370,7 +379,7 @@ class Settings:
             raw = _credential(self.target())
             if raw is not None:
                 try:
-                    key = _key(raw.decode("utf8"))
+                    key = _key(_credential_text(raw))
                     if not key:
                         raise ValueError
                 except (ValueError, AttributeError):
@@ -418,6 +427,12 @@ class Settings:
             available = [
                 k for k in showcase.CASES if (showcase.BUNDLES / f"{k}.zip").is_file()
             ]
+            # Hide only the two legacy built-in locations. Keep user-owned
+            # folders, project history and the recent paths used by active jobs.
+            retired = {
+                self.path.parent / "示例项目" / name
+                for name in ("AI 研究示例", "四类研究数据")
+            }
             if check_credentials:
                 try:
                     available_key = bool(self.secret())
@@ -438,6 +453,10 @@ class Settings:
                 "hasStoredKey": available_key and self._source == "stored",
                 "usesEnvKey": available_key and self._source == "env",
                 "available_cases": available,
+                "recent_for_home": [
+                    path for path in self.v["recent"]
+                    if isinstance(path, str) and Path(path) not in retired
+                ],
             }
 
     def _stored_preferences(self):
@@ -538,28 +557,26 @@ class Settings:
             old = _credential(target) if update else None
             stage = self.path.with_name("." + uuid.uuid4().hex)
             changed = False
+            file_error = "配置未保存。无法写入设置文件，请检查目录权限或文件是否被占用。"
+            failure = file_error
             try:
                 save(stage, {k: candidate.v[k] for k in _FIELDS})
                 if update:
-                    raw = (
-                        None
-                        if args.get("clear")
-                        else candidate._frozen[1].encode("utf8")
-                    )
-                    _write_credential(target, raw)
+                    failure = "配置未保存。无法更新 Windows 凭据，请检查凭据管理器。"
+                    key = None if args.get("clear") else candidate._frozen[1]
+                    _write_credential(target, key)
                     changed = True
+                    failure = file_error
                 stage.replace(self.path)
             except Exception:
                 if changed:
                     try:
-                        _write_credential(target, old)
+                        _write_credential(target, _credential_text(old))
                     except Exception:
                         raise ValueError(
                             "配置未保存，原凭据未能恢复，请检查 Windows 凭据管理器。"
                         ) from None
-                raise ValueError(
-                    "配置未保存。请检查设置目录权限及 Windows 凭据管理器。"
-                ) from None
+                raise ValueError(failure) from None
             finally:
                 stage.unlink(missing_ok=True)
             self.v, self.window, self._source = (
@@ -587,6 +604,7 @@ class ConfirmationRequired(ValueError):
 class Agent:
     def __init__(self, settings):
         self.cfg = settings
+        self.cancel = None
 
     @property
     def online(self):
@@ -626,24 +644,21 @@ class Agent:
         ]
         payload = {"model": v["model"], "messages": messages, "stream": False}
         timeout = httpx.Timeout(timeout, connect=min(timeout, 12))
+
+        def post(body):
+            # Cancellation can arrive during context preparation or an earlier attempt.
+            if self.cancel is not None and self.cancel.is_set():
+                raise Cancelled("已取消请求")
+            return httpx.post(
+                url, headers=headers, json=body, timeout=timeout, follow_redirects=False
+            )
+
         try:
             try:
-                response = httpx.post(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=timeout,
-                    follow_redirects=False,
-                )
+                response = post(payload)
             except (httpx.ConnectTimeout, httpx.ConnectError):
                 # Connection was never established. Never replay an accepted or read-timed-out call.
-                response = httpx.post(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=timeout,
-                    follow_redirects=False,
-                )
+                response = post(payload)
             if pictures and response.status_code in (400, 415, 422):
                 # A text-only retry never repeats the optional first-request samples.
                 retry_data = adaptive.fit_records(
@@ -667,13 +682,7 @@ class Agent:
                     **payload,
                     "messages": [messages[0], dict(role="user", content=text)],
                 }
-                response = httpx.post(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=timeout,
-                    follow_redirects=False,
-                )
+                response = post(payload)
             if response.status_code in (400, 413, 422) and (
                 response.status_code == 413
                 or any(
@@ -703,13 +712,7 @@ class Agent:
                         **payload,
                         "messages": [messages[0], dict(role="user", content=text)],
                     }
-                    response = httpx.post(
-                        url,
-                        headers=headers,
-                        json=payload,
-                        timeout=timeout,
-                        follow_redirects=False,
-                    )
+                    response = post(payload)
             if response.status_code == 429:
                 raise RuntimeError("模型服务暂时限流，请稍后再试。")
             if response.status_code != 200:
@@ -743,12 +746,8 @@ class Agent:
                     data,
                     {**v, "document_images": False, "scope": "summary"},
                 )
-                response = httpx.post(
-                    url,
-                    headers=headers,
-                    timeout=timeout,
-                    follow_redirects=False,
-                    json={
+                response = post(
+                    {
                         **payload,
                         "messages": [
                             dict(role="system", content=retry_system),

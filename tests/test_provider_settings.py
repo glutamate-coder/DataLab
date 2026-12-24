@@ -25,7 +25,11 @@ def vault(monkeypatch):
         return {"CredentialBlob": store[target]}
 
     def write(item, *args):
-        store[item["TargetName"]] = item["CredentialBlob"]
+        # pywin32 accepts text in CredWrite but returns UTF-16LE bytes in CredRead.
+        text = item["CredentialBlob"]
+        if not isinstance(text, str):
+            raise TypeError("CredWrite requires a Unicode string")
+        store[item["TargetName"]] = text.encode("utf-16-le")
 
     def denied(*args, **kwargs):
         pytest.fail("No real network calls permitted")
@@ -153,6 +157,26 @@ def test_vault_and_env_are_separate_and_scoped(tmp_path, vault, monkeypatch):
     assert cfg.secret() == "ENV_ONLY" and not vault
 
 
+def test_key_survives_restart_replacement_and_removal(tmp_path):
+    cfg = Settings(tmp_path)
+    for key in ("demo-A1", "demo-B2!"):
+        saved = cfg.change(values(key=key))
+        assert saved["hasStoredKey"] and not saved["credential_error"]
+        assert key not in str(saved) + cfg.path.read_text("utf8")
+        cfg = Settings(tmp_path)
+        assert cfg.secret() == key
+    cfg.change(values(clear=True))
+    assert not Settings(tmp_path).public()["hasKey"]
+
+
+@pytest.mark.parametrize("blob", [b"OLD", b"O\x00L\x00D\x00"])
+def test_existing_key_is_read_in_both_formats(tmp_path, vault, blob):
+    cfg = Settings(tmp_path)
+    cfg.change(values())
+    vault[cfg.target()] = blob
+    assert cfg.secret() == "OLD"
+
+
 @pytest.mark.parametrize("failure", ["settings", "credential", "replace"])
 def test_failed_save_never_activates_or_loses_previous_key(tmp_path, monkeypatch, vault, failure):
     cfg = Settings(tmp_path)
@@ -178,7 +202,10 @@ def test_failed_save_never_activates_or_loses_previous_key(tmp_path, monkeypatch
     with pytest.raises(ValueError) as err:
         cfg.change(values(model="new", key="NEW_SECRET"))
     assert "NEW_SECRET" not in str(err.value)
+    assert ("凭据" in str(err.value)) == (failure == "credential")
+    assert ("设置文件" in str(err.value)) == (failure != "credential")
     assert cfg.public() == before and cfg.path.read_bytes() == raw and cfg.secret() == "OLD_SECRET"
+    assert Settings(tmp_path).secret() == "OLD_SECRET"
 
 
 def test_request_keeps_one_provider_across_concurrent_changes(tmp_path, monkeypatch):

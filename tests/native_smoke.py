@@ -7,22 +7,20 @@ from pathlib import Path
 import webview
 from pytest import MonkeyPatch
 
-from lab.examples import DEMO_NAME
-
 from .path_fixtures import use_installed_runtime
-from .scenarios import scripted_bridge
+from .scenarios import make_trials, scripted_bridge
 
 
 def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        root = Path(tmp) / "示例项目" / DEMO_NAME
-        root.mkdir(parents=True)
-        from lab.examples import make
-
-        make(root)
+        root = Path(tmp) / "trials"
+        make_trials(root)
         with MonkeyPatch.context() as patch:
+            patch.setenv("DATALAB_DISABLE_UPDATE_CHECK", "1")
             use_installed_runtime(patch, root)
-            exercise(scripted_bridge(Path(tmp)))
+            bridge = scripted_bridge(Path(tmp))
+            bridge._choose = lambda mode, **kw: [str(root)]
+            exercise(bridge)
 
 
 def exercise(api):
@@ -62,11 +60,11 @@ def exercise(api):
         try:
             click("EN", ".languageToggle")
             wait(
-                "document.documentElement.lang==='en' && document.body.innerText.includes('Open practice project')"
+                "document.documentElement.lang==='en' && document.body.innerText.includes('Open folder')"
             )
             click("中文", ".languageToggle")
             wait("document.documentElement.lang==='zh-CN'")
-            click("打开示例项目")
+            click("打开已有文件夹")
             click("帮我探索数据")
             click("提示是否缩短了反应时间")
             wait("document.querySelectorAll('main .flowStep').length===3")

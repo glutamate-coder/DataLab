@@ -4,6 +4,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 
 from lab import adaptive, contracts, history, inquiry, library, probe
@@ -189,6 +190,173 @@ def test_cancel_after_first_calculation_does_not_publish_a_branch(lab, entry):
             assert job["status"] == "cancelled"
     assert len(executions) == 1 and not p.temporary.get(preview["id"])
     assert not any(n.get("retained_exploration") or n.get("inquiry_id") for n in p.info["nodes"])
+
+
+@pytest.mark.parametrize("late_failure", [False, True])
+def test_chat_cancel_releases_only_its_turn_and_discards_late_result(lab, late_failure):
+    p, bridge, _ = lab
+    node = p.draft("原方案")
+    entered, release = threading.Event(), threading.Event()
+    sent = []
+
+    def service(prompt, payload):
+        sent.append(payload["text"])
+        if payload["text"] == "撤回":
+            entered.set()
+            assert release.wait(8)
+            if late_failure:
+                raise RuntimeError("late provider error")
+        return {"intent": "explain", "answer": "已答复"}
+
+    p.agent.ask = service
+    args = dict(instance=p.instance, node_id=node["id"], text="撤回", request_id="old")
+    next_args = {**args, "text": "新问题", "request_id": "new"}
+    with ThreadPoolExecutor(1) as pool:
+        old = pool.submit(bridge.call, "chat", args)
+        try:
+            assert entered.wait(6)
+            assert not bridge.call("chat", next_args)["ok"]
+            assert sent == ["撤回"] and not node["messages"]
+            assert bridge.call("cancelChat", {"request_id": "old"})["data"]["cancelled"]
+            assert bridge.call("chat", next_args)["ok"]
+            assert not bridge.call("chat", next_args)["ok"]
+        finally:
+            release.set()
+        assert old.result(timeout=6) == {"ok": True, "data": {"cancelled": True}}
+    assert sent == ["撤回", "新问题"]
+    messages = Project(p.root, p.agent).node(node["id"])["messages"]
+    assert [m["text"] for m in messages] == ["新问题", "已答复"]
+    assert [m["request_id"] for m in messages] == ["new", "new"]
+    assert bridge.pulse()["active_chats"] == 0
+
+
+@pytest.mark.parametrize("entry", ["chat", "explore"])
+def test_cancelled_assistant_never_retries_after_a_connection_error(lab, monkeypatch, entry):
+    p, bridge, _ = lab
+    node = p.draft("原方案") if entry == "chat" else None
+    del p.agent.ask  # Exercise the real retry loop with a synthetic transport.
+    monkeypatch.setattr(p.agent.cfg, "secret", lambda: "")
+    monkeypatch.setattr(p.agent.cfg, "read_window", lambda: {"context_window": 32768})
+    entered, release = threading.Event(), threading.Event()
+    sent = []
+
+    def post(url, **kw):
+        sent.append(url)
+        entered.set()
+        assert release.wait(8)
+        raise httpx.ConnectError("synthetic disconnect")
+
+    monkeypatch.setattr(httpx, "post", post)
+    with ThreadPoolExecutor(1) as pool:
+        if node:
+            args = dict(instance=p.instance, node_id=node["id"], text="撤回", request_id="active")
+            pending = pool.submit(bridge.call, "chat", args)
+        else:
+            args = dict(instance=p.instance, direction="撤回", from_assistant=True)
+            task = bridge.call("explore", args)["data"]["task_id"]
+        try:
+            assert entered.wait(6)
+            if node:
+                assert bridge.call("cancelChat", {"request_id": "active"})["data"]["cancelled"]
+            else:
+                assert bridge.cancel(task)
+        finally:
+            release.set()
+        if node:
+            assert pending.result(timeout=6) == {"ok": True, "data": {"cancelled": True}}
+        else:
+            assert wait_finished(bridge, task)["status"] == "cancelled"
+    assert len(sent) == 1
+
+
+def test_cancel_cannot_claim_a_committing_chat(lab, monkeypatch):
+    p, bridge, _ = lab
+    node = p.draft("原方案")
+    p.agent.ask = lambda *_: {"intent": "explain", "answer": "已答复"}
+    entered, release = threading.Event(), threading.Event()
+    store = history.store
+
+    def committing(project):
+        entered.set()
+        assert release.wait(8)
+        store(project)
+
+    monkeypatch.setattr(history, "store", committing)
+    args = dict(instance=p.instance, node_id=node["id"], text="问题", request_id="active")
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(bridge.call, "chat", args)
+        try:
+            assert entered.wait(6)
+            assert not bridge.call("cancelChat", {"request_id": "active"})["data"]["cancelled"]
+        finally:
+            release.set()
+        assert result.result(timeout=6)["ok"]
+    assert [m["text"] for m in node["messages"]] == ["问题", "已答复"]
+
+
+def test_chat_failed_commit_leaves_no_messages_or_retained_inquiry(lab, monkeypatch):
+    p, bridge, executions = lab
+    node = p.draft("原方案")
+    p.agent.ask = lambda *_: {"intent": "explain", "answer": "已答复"} if executions else request()
+
+    def fail(project):
+        raise OSError("write failure")
+
+    monkeypatch.setattr(history, "store", fail)
+    args = dict(instance=p.instance, node_id=node["id"], text="问题", request_id="active")
+    result = bridge.call("chat", args)
+    assert result == {"ok": False, "error": "write failure"}
+    assert not node["messages"] and not p.temporary.entries
+    assert not history.read_state(p.db)["nodes"][0]["messages"]
+    assert bridge.pulse()["active_chats"] == 0
+
+
+def test_exploration_cancel_before_job_completion_drops_unpublished_record(lab, monkeypatch):
+    p, bridge, executions = lab
+    entered, release = threading.Event(), threading.Event()
+    p.agent.ask = lambda *_: {"items": [{"question": "结果？"}]} if executions else request()
+    suggest = Project.suggest
+
+    def await_publication(project, *args, **kwargs):
+        result = suggest(project, *args, **kwargs)
+        entered.set()
+        assert release.wait(8)
+        return result
+
+    monkeypatch.setattr(Project, "suggest", await_publication)
+    task = bridge.call("explore", {"instance": p.instance, "direction": "验证"})
+    task_id = task["data"]["task_id"]
+    try:
+        assert entered.wait(6)
+        assert bridge.cancel(task_id)
+    finally:
+        release.set()
+    assert wait_finished(bridge, task_id)["status"] == "cancelled"
+    assert not p.temporary.entries
+
+
+def test_assistant_exploration_locks_until_cancel_and_allows_new_turn(lab):
+    p, bridge, _ = lab
+    entered, release = threading.Event(), threading.Event()
+
+    def service(prompt, payload):
+        entered.set()
+        assert release.wait(8)
+        return request() if not payload["exploration"]["rounds"] else {"items": [{"question": "下一问？"}]}
+
+    p.agent.ask = service
+    args = dict(instance=p.instance, direction="验证", from_assistant=True)
+    task_id = bridge.call("explore", args)["data"]["task_id"]
+    try:
+        assert entered.wait(6)
+        assert not bridge.call("explore", args)["ok"]
+        assert bridge.cancel(task_id)
+        next_id = bridge.call("explore", args)["data"]["task_id"]
+    finally:
+        release.set()
+    assert wait_finished(bridge, task_id)["status"] == "cancelled"
+    assert wait_finished(bridge, next_id)["status"] == "done"
+    assert len(p.temporary.entries) == 1
 
 
 @pytest.mark.parametrize("entry", ["explore", "design", "chat"])

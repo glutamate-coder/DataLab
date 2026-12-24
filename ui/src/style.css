@@ -1915,9 +1915,51 @@ tr:last-child td {
   color: var(--brand);
 }
 .jobProgress {
+  container-type: inline-size;
   font-size: 13px;
   font-weight: 500;
   color: var(--brand);
+}
+@container (max-width: 380px) {
+  .installEta { display: none; }
+}
+.environmentProgress {
+  flex: none;
+  max-height: 25vh;
+  overflow: auto;
+  background: var(--gray);
+  border-bottom: 1px solid var(--line);
+  container-type: inline-size;
+}
+.environmentRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 10px 20px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.environmentRow strong,
+.environmentRow svg {
+  color: var(--brand-ink);
+}
+.environmentRow strong.truncate {
+  max-width: 40%;
+}
+.environmentTime strong {
+  margin-right: 12px;
+}
+.environmentRow .track {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+@container (max-width: 840px) {
+  .environmentRow {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 9px 12px;
+    font-size: 12px;
+  }
 }
 .activeRun {
   padding: 16px 19px;
@@ -1993,6 +2035,52 @@ html[lang=en] .caseList small { line-height: 1.4; }
 .providerGrid [role="status"] { scroll-margin-block: 8px 74px; }
 .modalbody:has(.providerGrid, .promptPreferences) { padding-bottom: 0; }
 .settingsTabs { flex-wrap: wrap; row-gap: 0; }
+.settingsButton { position: relative; }
+.updateDot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #187967;
+}
+.settingsButton .updateDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  box-shadow: 0 0 0 2px #f6f8fa;
+}
+.aboutApp { overflow-wrap: anywhere; }
+.aboutBrand {
+  position: relative;
+  overflow: hidden;
+  padding: 29px 24px;
+  border-radius: 10px;
+  background: linear-gradient(106deg, #f1f5f9, #e5eef5);
+}
+.aboutBrand .brand { font-size: 25px; line-height: 1.3; }
+.aboutBrand p { margin-top: 9px; font-size: 14px; color: var(--secondary); }
+.aboutBrand .cover { width: 44%; height: 175%; top: -38%; right: -3%; }
+.aboutUpdates, .aboutActions, .aboutStatus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.aboutUpdates {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 21px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+.aboutActions { flex-wrap: wrap; }
+.aboutStatus { font-size: 14px; }
+.aboutStatus svg { width: 19px; height: 19px; color: var(--brand); flex-shrink: 0; }
+.aboutApp .muted { font-size: 13px; line-height: 1.7; }
+@media (max-width: 520px) {
+  .aboutBrand .cover { right: -10%; }
+  .aboutBrand { padding: 20px 16px; }
+  .settingsTabs { column-gap: 14px; }
+}
 .promptPreferences { line-height: 1.6; }
 .promptPreferences label {
   display: grid;

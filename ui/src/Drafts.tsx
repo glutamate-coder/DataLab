@@ -188,9 +188,17 @@ export function useDrafts(project, node) {
   const backgroundText = drafts[background]?.text ?? saved
   const previousText = drafts[background]?.previousText
   const write = (where, value) => file?.edit(where, value)
-  const updateChat = (patch) => {
-    const next = { ...drafts[conversation], ...patch }
+  // The draft file is shared by the steps of one project. Check it synchronously
+  // so two sends in the same frame cannot both start a request. Late results
+  // from a cancelled request must never change the replacement draft.
+  const activeChat = () => Object.values<any>(drafts).find((entry) => entry?.pending?.id)?.pending
+  const updateChat = (patch, requestId?: string) => {
+    const current = drafts[conversation]
+    if (current?.pending?.id !== requestId || (!requestId && patch.pending && activeChat()))
+      return false
+    const next = { ...current, ...patch }
     write(conversation, next.text || next.quote || next.pending || next.error ? next : null)
+    return true
   }
   return {
     files,
@@ -215,6 +223,8 @@ export function useDrafts(project, node) {
     planDraft: drafts[plan],
     editPlanDraft: (value) => write(plan, value),
     chat: drafts[conversation] || {},
+    activeChat: activeChat(),
+    chatIsCurrent: (id: string) => drafts[conversation]?.pending?.id === id,
     updateChat,
     setQuote: (quote) => updateChat({ quote }),
   }

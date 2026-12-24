@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 
 from .path_fixtures import use_installed_runtime
 from .scenarios import respond, scripted_client
-from .ui_smoke import main
+from .ui_smoke import main, open_trials
 
 
 def scenario(page, bridge, tmp, shot):
@@ -36,7 +36,7 @@ def scenario(page, bridge, tmp, shot):
         button("New project").wait_for()
         button("Open folder").wait_for()
         page.get_by_text("Penguin body mass", exact=True).wait_for()
-        assert not page.get_by_text("打开示例项目", exact=True).count()
+        assert not page.get_by_text("Open practice project", exact=True).count()
         assert "open source" not in page.locator(".home").inner_text().lower()
         assert "charges" in page.locator(".homeFoot").inner_text()
 
@@ -68,7 +68,7 @@ def scenario(page, bridge, tmp, shot):
     bridge._agent.ask = service
     with MonkeyPatch.context() as patch:
         use_installed_runtime(patch, tmp / "language-runtime")
-        page.get_by_text("Open practice project", exact=True).click()
+        open_trials(page, bridge, tmp)
         button("Project overview").wait_for()
         button("Explore my data").wait_for()
         box = page.locator(".questionBox textarea")

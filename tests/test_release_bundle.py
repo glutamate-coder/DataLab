@@ -39,14 +39,22 @@ def test_release_roster_matches_only_reviewed_sources():
     for case in release.PROFILES["cc0"]:
         assert release.digest(app[f"examples/{case}.zip"]) == release.CASES[case]
     assert all(not name.startswith("ui/") for name in app)
-    assert b"npm" not in app["Start DataLab.cmd"]
-    assert b"--locked" in app["Start DataLab.cmd"]
-    assert b"--no-python-downloads" in app["Start DataLab.cmd"]
-    assert b"UV_PYTHON_INSTALL_REGISTRY=0" in app["Start DataLab.cmd"]
-    assert b"UV_PYTHON_INSTALL_BIN=0" in app["Start DataLab.cmd"]
-    assert rb"UV_PROJECT_ENVIRONMENT=%CD%\.venv" in app["Start DataLab.cmd"]
-    assert b"--managed-python" in app["Start DataLab.cmd"]
+    assert app["Start DataLab.cmd"].isascii()
     assert "lab/drafts.py" in app
+    assert "lab/examples.py" not in app
+
+
+def test_removed_demo_module_requires_a_known_legacy_archive(files):
+    files["DataLab.exe"] = b"MZ"
+    files["pyproject.toml"] = b'[project]\nversion="0.2.5"'
+    files["lab/examples.py"] = b""
+    legacy_sha = "b5da4f3187c1fc5355714f83ce2b07505059c29fa6bb2c3912142cfcc75f357a"
+    release.validate(files, archive_sha=legacy_sha)
+    with pytest.raises(ValueError, match=r"未授权文件 lab/examples\.py"):
+        release.validate(files, archive_sha="0" * 64)
+    files["pyproject.toml"] = b'[project]\nversion="0.2.6"'
+    with pytest.raises(ValueError, match=r"未授权文件 lab/examples\.py"):
+        release.validate(files)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows release CLI")
@@ -108,7 +116,7 @@ def test_missing_license_still_permits_warned_local_preview(monkeypatch):
 def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
     app = release.source_files(release.ROOT)
     version = release.check_versions(release.ROOT, app)
-    assert version == "0.2.2"
+    assert version == "0.2.6"
     runtime = tomllib.loads(app["runtime/pyproject.toml"].decode())["project"]
     assert (runtime["name"], runtime["version"]) == ("datalab-analysis", "0.1.0")
     ui = tmp_path / "ui"
@@ -204,10 +212,10 @@ def test_cold_test_never_falls_through_to_open_app(tmp_path):
 
 
 def test_dual_archives_require_the_graphical_launcher(files, tmp_path):
-    files["pyproject.toml"] = b'[project]\nversion="0.2.2"'
+    files["pyproject.toml"] = b'[project]\nversion="0.2.6"'
     files.pop("DataLab.exe", None)
     with pytest.raises(ValueError, match="DataLab.exe"):
-        release.make_zip(files, "0.2.2", tmp_path / "missing-launcher.zip")
+        release.make_zip(files, "0.2.6", tmp_path / "missing-launcher.zip")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows .NET Framework")
@@ -235,7 +243,7 @@ class PolicyTest {
 }
 """, encoding="utf8")
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
-    subprocess.run([compiler, "/nologo", "/codepage:65001", "/main:PolicyTest",
+    subprocess.run([compiler, "/nologo", "/codepage:65001", "/main:PolicyTest", "/r:System.Runtime.Serialization.dll",
                     "/out:policy.exe", source, harness], cwd=tmp_path, check=True, timeout=30)
     subprocess.run([tmp_path / "policy.exe"], check=True, timeout=20)
 
@@ -250,6 +258,69 @@ def test_reject_incompatible_python_before_loading_dependencies(monkeypatch):
             launch.require_x64_python()
     monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
     launch.require_x64_python()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows .NET Framework")
+def test_startup_progress_tracks_completed_work_and_waits_for_window(tmp_path):
+    harness = tmp_path / "ProgressTest.cs"
+    harness.write_text("""
+using System;
+class ProgressTest {
+    static int Main() {
+        var p = new StartupProgress(true, 100);
+        if (p.Step != 1 || p.Percent != 0 || !p.Estimate(0).Contains("分钟")) return 1;
+        p.Move(2, "verify");
+        p.Move(3, "python");
+        p.Observe("Downloading cpython-3.12.13-windows-x86_64-none (23.0MiB)", 2);
+        if (p.Step != 3) return 2;
+        p.Observe("Resolved 58 packages in 1ms", 8);
+        int start = p.Percent;
+        p.Observe("Downloading pandas (20.0MiB)", 10);
+        p.Observe("Downloading numpy (30.0MiB)", 11);
+        p.Observe("Downloaded unknown", 12);
+        if (p.Step != 4 || p.Percent != start) return 3;
+        p.Observe("  Downloaded numpy", 23);
+        int half = p.Percent;
+        p.Observe("Downloaded numpy", 24);
+        if (half <= start || p.Percent != half || !p.Detail.Contains("pandas")) return 4;
+        p.Observe("  Downloaded pandas", 30);
+        if (p.Percent <= half || p.Percent >= 90 || !p.Estimate(30).Contains("1 分钟")) return 5;
+        if (p.Estimate(120).Contains("秒")) return 6; // stalled, no stale countdown
+        p.Observe("Prepared 42 packages in 50s", 130);
+        int prepared = p.Percent;
+        p.Observe(" Downloading retry (1.0MiB)", 131);
+        if (p.Percent < prepared) return 7;
+        p.Move(5, "desktop");
+        if (p.Step != 5 || p.Percent >= 100) return 8;
+        p.Ready();
+        if (p.Percent != 100) return 9;
+        var warm = new StartupProgress(false, 100);
+        warm.Move(3, "check");
+        warm.Observe("Checked 42 packages in 4ms", 1);
+        if (warm.Step != 4 || warm.Percent < 80 || warm.Percent >= 100) return 10;
+        string url = "https://files.pythonhosted.org/packages/aa/test.whl";
+        string original = "url = " + url + ", hash = sha256:0123456789";
+        if (Startup.MirrorLock(original) !=
+            "url = https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/aa/test.whl, hash = sha256:0123456789") return 11;
+        var retry = new StartupProgress(true, 100);
+        retry.Observe("Downloading scipy (35.0MiB)", 2);
+        retry.Observe("Downloaded scipy", 20);
+        int before = retry.Percent;
+        retry.SyncSource("官方源");
+        retry.Observe("Downloading scipy (35.0MiB)", 25);
+        retry.Observe("Downloaded scipy", 40);
+        if (retry.Percent != before || retry.Source != "官方源") return 12;
+        return 0;
+    }
+}
+""", encoding="utf8")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    subprocess.run(
+        [compiler, "/nologo", "/codepage:65001", "/main:ProgressTest", "/r:System.Runtime.Serialization.dll",
+         "/out:progress.exe", release.ROOT / "scripts/WindowsLauncher.cs", harness],
+        cwd=tmp_path, check=True, timeout=30,
+    )
+    subprocess.run([tmp_path / "progress.exe"], check=True, timeout=20)
 
 
 def test_cc0_source_roster():
@@ -362,14 +433,28 @@ def test_rejects_linked_inputs(tmp_path):
         release.checked_file(tmp_path, "link.txt")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="requires Windows cmd and PowerShell")
-def test_launcher_verifies_before_install_and_rejects_mixed_profiles(tmp_path, files):
+@pytest.mark.skipif(os.name != "nt", reason="Windows launcher")
+@pytest.mark.parametrize("folder,missing_shell", [("安装 目录", False), ("我的电脑 [张三] & 研究", False), ("中文", True)])
+def test_launcher_verifies_before_install_and_rejects_mixed_profiles(tmp_path, files, folder, missing_shell):
     archive = tmp_path / "synthetic.zip"
     files["Start DataLab.cmd"] = release.source_files(release.ROOT)["Start DataLab.cmd"]
-    release.make_zip(files, "0.2.0", archive, "cc0")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    subprocess.run(
+        [compiler, "/nologo", "/codepage:65001", "/target:winexe", "/out:DataLab.exe",
+         "/r:System.Runtime.Serialization.dll", release.ROOT / "scripts/WindowsLauncher.cs"],
+        cwd=tmp_path, check=True, timeout=30,
+    )
+    files["DataLab.exe"] = (tmp_path / "DataLab.exe").read_bytes()
+    files["pyproject.toml"] = b'[project]\nversion="0.2.6"'
+    release.make_zip(files, "0.2.6", archive, "cc0")
     with zipfile.ZipFile(archive) as bundle:
-        bundle.extractall(tmp_path / "安装 目录")
-    root = tmp_path / "安装 目录" / "DataLab-0.2.0-cc0"
+        bundle.extractall(tmp_path / folder)
+    root = tmp_path / folder / "DataLab-0.2.6-cc0"
+    env = check_first_start.clean_env(tmp_path)
+    if missing_shell:
+        # Simulate an unavailable %SystemRoot%\...\WindowsPowerShell directory
+        # in this disposable process only. The real cmd.exe is addressed directly.
+        env["SYSTEMROOT"] = str(tmp_path / "absent")
 
     def run():
         result = subprocess.run(
@@ -382,19 +467,25 @@ def test_launcher_verifies_before_install_and_rejects_mixed_profiles(tmp_path, f
                 "--verify",
             ],
             cwd=root,
+            env=env,
             capture_output=True,
             check=False,
             timeout=30,
         )
-        if result.returncode == 0:
-            assert b"DataLab 0.2.0" in result.stdout
-        return result.returncode
+        return result.returncode, (result.stdout + result.stderr).decode("utf8", "replace")
 
-    assert run() == 0
+    code, output = run()
+    assert code == 0 and "DataLab 0.2.6" in output, output
     extra = root / "examples/bearing.zip"
     extra.write_bytes(b"unlisted")
-    assert run() != 0
+    code, output = run()
+    assert code != 0 and "bearing.zip" in output, output
     extra.unlink()
     (root / "lab/desktop.py").write_bytes(b"modified")
-    assert run() != 0
+    code, output = run()
+    assert code != 0 and "desktop.py" in output, output
+    (root / "tools/uv.exe").unlink()
+    (root / "lab/desktop.py").write_bytes(files["lab/desktop.py"])
+    code, output = run()
+    assert code != 0 and "uv.exe" in output, output
     assert not (root / ".venv").exists()

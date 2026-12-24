@@ -1,26 +1,29 @@
-"""End-to-end smoke test against the real bridge in a disposable demo project."""
+"""Exercise branch navigation and recovery in a temporary project folder."""
 
+import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
-from lab.examples import DEMO_NAME
+from . import scenarios
+from .test_selection import fixture
+from .test_workflow import calculate, select
 
-from .scenarios import scripted_bridge
 
-
+@patch.dict(os.environ, DATALAB_DISABLE_UPDATE_CHECK="1")
 def main():
     dist = Path("ui/dist").resolve()
     assert dist.is_dir()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
-        bridge = scripted_bridge(Path(tmp))
-        bridge._choose = lambda mode, **kw: [str(Path(tmp) / kw["save_filename"])]
-        from .test_selection import fixture
-
-        root = Path(tmp) / "示例项目" / DEMO_NAME
-        root.mkdir(parents=True)
+        bridge = scenarios.scripted_bridge(Path(tmp))
+        root = Path(tmp) / "trials"
+        root.mkdir()
         fixture(root)
+        bridge._choose = lambda mode, **kw: [
+            str(Path(tmp) / kw["save_filename"] if "save_filename" in kw else root)
+        ]
         browser = pw.chromium.launch(channel="msedge", headless=True)
         page = browser.new_page(viewport=dict(width=1440, height=910))
         page.set_default_timeout(30000)
@@ -45,7 +48,7 @@ def main():
         page.route("http://localhost/**", serve)
 
         page.goto("http://localhost/")
-        page.get_by_text("打开示例项目").click()
+        page.get_by_role("button", name="打开已有文件夹", exact=True).click()
         page.locator(".historyTree").get_by_role("button", name="正确", exact=True).click(
             timeout=6000
         )
@@ -109,14 +112,13 @@ def main():
         # Inspect published evidence while the final operation fails in the sandbox.
         from pytest import MonkeyPatch
 
-        from . import scenarios as examples
         from .path_fixtures import use_installed_runtime
 
         with MonkeyPatch.context() as patch:
             use_installed_runtime(patch, root)
-            original = examples.source_block
+            original = scenarios.source_block
             patch.setattr(
-                examples,
+                scenarios,
                 "source_block",
                 lambda op: (
                     original(op) + "\nprint('print(third)')\nprint(third)"
@@ -147,7 +149,7 @@ def main():
             log = page.get_by_role("dialog").inner_text()
             assert "NameError" in log and "Traceback" not in log and "print(third)" not in log
             page.keyboard.press("Escape")
-            patch.setattr(examples, "source_block", original)
+            patch.setattr(scenarios, "source_block", original)
             page.get_by_role("button", name="让 AI 修复并重试", exact=True).click(timeout=3500)
             page.locator("main .answer").first.wait_for(timeout=60000)
             fixed = bridge._p.info["nodes"][-1]
@@ -156,8 +158,6 @@ def main():
             assert not page.locator("main .warning").filter(has_text="third").count()
         with MonkeyPatch.context() as patch:
             use_installed_runtime(patch, root)
-            from .test_workflow import calculate, select
-
             p = bridge._p
             select(p, 1)
 
@@ -176,7 +176,7 @@ def main():
                     )
                 return original(op)
 
-            patch.setattr(examples, "source_block", script)
+            patch.setattr(scenarios, "source_block", script)
             survey = p.draft("量表问卷")
             calculate(p, survey)
             reverse = survey["ops"][0]["id"]
@@ -186,7 +186,7 @@ def main():
 
             def reopen():
                 page.reload()
-                page.get_by_text("打开示例项目").click()
+                page.locator("button.recent").filter(has_text=str(root)).click()
                 page.locator(".historyTree").wait_for()
                 return bridge._p
 
@@ -243,7 +243,7 @@ def main():
                 raise ValueError("测试重试")
 
             with MonkeyPatch.context() as failing:
-                failing.setattr(examples, "local_plan", fail_plan)
+                failing.setattr(scenarios, "local_plan", fail_plan)
                 page.get_by_role("button", name="继续", exact=True).last.click()
                 page.get_by_text("重新生成方案", exact=True).wait_for(timeout=5000)
             page.get_by_text("重新生成方案", exact=True).click()

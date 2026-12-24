@@ -1,11 +1,75 @@
 """Exercise first-run guidance and WebView2's delayed bridge initialization."""
 
+import tomllib
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from lab.agent import Settings
 
 from .ui_smoke import main
+
+
+def check_about(page, bridge, tmp, shot):
+    bridge._cfg = bridge._agent.cfg = Settings(tmp / "about")
+    real = bridge._dispatch
+    actions = []
+    version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    result = {"version": version, "latest": "0.2.10", "status": "available"}
+
+    def dispatch(action, args):
+        if action == "checkUpdates":
+            actions.append(args)
+            return dict(result)
+        if action == "openReleases":
+            actions.append("releases")
+            return True
+        return real(action, args)
+
+    with patch.object(bridge, "_dispatch", dispatch):
+        page.reload()
+        page.locator(".homeFoot").wait_for()
+        page.locator("header .updateDot").wait_for(timeout=4000)
+        assert not page.get_by_role("dialog").count()
+        assert len(actions) == 1 and not actions[0].get("manual")
+        page.get_by_title("设置", exact=True).click()
+        modal = page.get_by_role("dialog")
+        modal.get_by_role("button", name="关于", exact=True).click()
+        modal.get_by_text("当前版本 " + version).wait_for()
+        assert modal.locator(".aboutApp > .muted").inner_text() == "联网自动检查"
+        assert "0.2.10" in modal.inner_text()
+        shot("about-update")
+        modal.get_by_role("button", name="查看新版本").click()
+        page.wait_for_timeout(100)
+        assert actions[-1] == "releases"
+        result.update(status="current", latest=version)
+        modal.get_by_role("button", name="检查更新").click()
+        modal.get_by_text("未发现新版本").wait_for()
+        assert actions[-1].get("manual") and not page.locator("header .updateDot").count()
+        result.update(status="unavailable", latest=None, reason="network")
+        modal.get_by_role("button", name="检查更新").click()
+        modal.get_by_text("暂时无法连接 GitHub", exact=False).wait_for()
+        page.context.set_offline(True)
+        try:
+            modal.get_by_text("当前离线", exact=False).wait_for()
+            assert version in modal.inner_text()
+            shot("about-offline")
+            result.update(status="available", latest="0.3.0")
+        finally:
+            page.context.set_offline(False)
+        modal.get_by_text("0.3.0", exact=False).wait_for()
+        assert actions[-1].get("online")
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Switch to English").click()
+        page.set_viewport_size({"width": 819, "height": 544})
+        page.get_by_title("Settings", exact=True).click()
+        modal.get_by_role("button", name="About", exact=True).click()
+        modal.get_by_text("Current version " + version).wait_for()
+        assert "0.3.0" in modal.inner_text()
+        assert not modal.evaluate("(el) => el.scrollWidth > el.clientWidth + 1")
+        shot("about-en")
+        page.keyboard.press("Escape")
+        page.set_viewport_size({"width": 1440, "height": 910})
+    print("About, background checks, update hint, offline recovery and manual check passed")
 
 
 def first_run(page, bridge, tmp, shot):
@@ -76,6 +140,19 @@ def first_run(page, bridge, tmp, shot):
 
 def scenario(page, bridge, tmp, shot):
     page.set_default_timeout(10000)
+    old = [tmp / "示例项目" / n for n in ("AI 研究示例", "四类研究数据")]
+    custom = tmp / "work" / "AI 研究示例"
+    for path in [*old, custom]:
+        path.mkdir(parents=True)
+    bridge._cfg.v["recent"] = [str(p) for p in [*old, custom]]
+    page.reload()
+    page.locator(".recent").first.wait_for()
+    assert page.locator(".recent small").all_text_contents() == [str(custom)]
+    assert not page.get_by_text("打开示例项目", exact=False).count()
+    assert not bridge.call("open", {"demo": True})["ok"]
+    assert all(path.is_dir() and not list(path.iterdir()) for path in old)
+    shot("home-real-examples")
+    check_about(page, bridge, tmp, shot)
     first_run(page, bridge, tmp, shot)
     html = Path("ui/dist/index.html").read_text(encoding="utf8")
     partial = """<script>

@@ -61,6 +61,9 @@ def scenario(page, bridge, tmp, shot):
             assert not modal.get_by_label("允许发送的表格记录范围").count()
             assert not modal.locator('option[value="sample"], option[value="full"]').count()
             docs = modal.get_by_label("按需共享资料文件名和相关文字")
+            # Opening settings dismisses the guide. Provider checks must leave that file alone.
+            before_check = state.path.read_bytes()
+            assert json.loads(before_check) == {"onboarding_seen": True}
             url.fill(address + "/one/v1")
             model.fill("demo")
             key.fill("rejected-on-purpose")
@@ -70,7 +73,7 @@ def scenario(page, bridge, tmp, shot):
             key.fill("first-vault-entry")
             check.click()
             modal.get_by_text("65,536 tokens", exact=False).last.wait_for()
-            assert len(seen) == 2 and not vault and not state.path.exists()
+            assert len(seen) == 2 and not vault and state.path.read_bytes() == before_check
             assert not state.v["enabled"]
             shot("provider-check")
             modal.get_by_label("启用 OpenAI 兼容接口").check()
@@ -90,7 +93,7 @@ def scenario(page, bridge, tmp, shot):
             shot("provider-prompts")
             modal.get_by_role("button", name="保存设置").click()
             modal.wait_for(state="hidden")
-            assert list(vault.values()) == [b"first-vault-entry"]
+            assert len(vault) == 1 and state.secret() == "first-vault-entry"
             assert "first-vault-entry" not in state.path.read_text("utf8")
             assert state.v["enabled"] and state.v["scope"] == "summary" and state.v["documents"]
             assert json.loads(state.path.read_text("utf8"))["scope"] == "summary"

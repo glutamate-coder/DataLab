@@ -1,5 +1,6 @@
 import { t, systemText, english, setLanguage, activityLog } from './i18n'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useId } from 'react'
+import { About, useUpdates } from './About'
 import { newRun } from './LayoutStatus'
 import { createRoot } from 'react-dom/client'
 import {
@@ -42,7 +43,7 @@ import { DraftDialogs, DraftStatus, useDrafts } from './Drafts'
 import { PathCompare } from './PathCompare'
 import { RedrawDialog } from './analysis'
 import { PathView } from './PathView'
-import { TaskList, PreparingPlan, useExploration, useAIJobs } from './jobs'
+import { TaskList, PreparingPlan, useExploration, useAIJobs, EnvironmentProgress } from './jobs'
 import { ExampleList, CaseRecord } from './Showcase'
 import { GettingStarted } from './GettingStarted'
 import 'katex/dist/katex.min.css'
@@ -66,10 +67,11 @@ function Brand() {
   )
 }
 function Cover() {
+  const wave = useId()
   return (
     <svg className="cover" viewBox="0 0 455 254" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id="wave" x1="0" y1="0" x2="1" y2=".45">
+        <linearGradient id={wave} x1="0" y1="0" x2="1" y2=".45">
           <stop stopColor="#acc3d4" />
           <stop offset="1" stopColor="var(--brand-fill)" />
         </linearGradient>
@@ -91,7 +93,7 @@ function Cover() {
             ' 500 ' +
             (-52 + i * 3.2)
           }
-          stroke="url(#wave)"
+          stroke={`url(#${wave})`}
           opacity={0.73}
           strokeWidth={1.2}
         />
@@ -112,6 +114,7 @@ function Cover() {
 }
 function Home() {
   const { cfg, open, modal, setModal, guideOpen, homeDialog } = useLab()
+  const recent = cfg.recent_for_home ?? cfg.recent
   const [name, setName] = useState('')
   return (
     <div className="home">
@@ -135,19 +138,19 @@ function Home() {
         <div className="homegrid">
           <div>
             {guideOpen && <GettingStarted />}
-            {(!guideOpen || cfg.recent.length > 0) && (
+            {(!guideOpen || recent.length > 0) && (
               <section>
                 <h2 className="row gap-2 mb-5">
                   <Clock3 />
                   {t('最近使用', 'Recent projects')}
                 </h2>
-                {cfg.recent.length === 0 ? (
+                {recent.length === 0 ? (
                   <div className="recentBlank">
                     <Folder size={30} />
                     <strong>{t('还没有最近的项目', 'No recent projects')}</strong>
                   </div>
                 ) : (
-                  cfg.recent.map((s: string) => (
+                  recent.map((s: string) => (
                     <button className="recent" key={s} onClick={() => open({ recent: s })}>
                       <div className="tile">
                         <Folder size={20} />
@@ -237,7 +240,7 @@ function PromptPreferences({ prompts, update }) {
 }
 
 function Config() {
-  const { p, cfg, setCfg, task, modal, setModal, notify, progress, reload, activities } =
+  const { p, cfg, setCfg, task, modal, setModal, notify, progress, reload, activities, updates } =
     useLab()
   const [v, set] = useState({ ...cfg, key: '' }),
     [tab, choose] = useState(modal === 'env' ? 'env' : 'model')
@@ -379,8 +382,17 @@ function Config() {
             {t('项目环境', 'Project environment')}
           </button>
         )}
+        <button className={tab === 'about' ? 'on' : ''} onClick={() => choose('about')}>
+          {t('关于', 'About')}
+          {updates.available && <span className="updateDot" aria-hidden="true" />}
+        </button>
       </div>
-      {tab === 'prompts' ? (
+      {tab === 'about' ? (
+        <About updates={updates}>
+          <Brand />
+          <Cover />
+        </About>
+      ) : tab === 'prompts' ? (
         <>
           <PromptPreferences
             prompts={v.system_prompts}
@@ -587,6 +599,7 @@ function Config() {
       ) : (
         <>
           <h3>{t('Python 3.12 · 项目独立环境', 'Python 3.12 · Project environment')}</h3>
+          <EnvironmentProgress progress={progress} project={p} />
           {progress.error && (
             <p className="warning" role="alert">
               {systemText(progress.error)}
@@ -748,6 +761,7 @@ function App() {
     [error, setError] = useState('')
   const [switching, setSwitching] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
+  const updates = useUpdates(!!cfg)
   setLanguage(cfg?.language)
   const switchLanguage = async () => {
     if (!cfg || switching) return
@@ -858,7 +872,7 @@ function App() {
         const v = await window.pywebview.api.pulse()
         if (!active) return
         setProgress((prev) => (JSON.stringify(prev) === JSON.stringify(v) ? prev : v))
-        if (v.jobs.length) wait = 450
+        if (v.jobs.length || v.preparations?.length || v.env === 'loading') wait = 450
         const ended = p?.nodes.filter(
           (x) => running(x) && !v.jobs.some((j) => j.root === p.root && j.id === x.id),
         )
@@ -1067,6 +1081,7 @@ function App() {
     } else if (view === 'compare' && retained.length < 2) closeComparison()
   }
   const state = {
+    updates,
     applyHistory,
     openComparison,
     closeComparison,
@@ -1222,11 +1237,15 @@ function App() {
             </button>
           )}
           <button
-            className="icon"
+            className="icon settingsButton"
             title={t('设置', 'Settings')}
+            aria-description={updates.available ? t('有新版本，打开关于查看', 'Update available in About') : undefined}
             onClick={() => homeDialog('settings')}
           >
             <Settings />
+            {updates.available && (
+              <span className="updateDot" aria-hidden="true" title={t('有新版本 ', 'Update available · ') + updates.release.latest} />
+            )}
           </button>
           {p && (
             <button

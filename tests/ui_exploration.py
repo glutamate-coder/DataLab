@@ -7,7 +7,7 @@ from pytest import MonkeyPatch
 
 from .path_fixtures import use_installed_runtime
 from .scenarios import respond
-from .ui_smoke import main
+from .ui_smoke import main, open_trials
 
 
 def probe(index):
@@ -63,11 +63,18 @@ def concurrent_chat(page, bridge, pool):
 
 
 def scenario(page, bridge, tmp, shot):
+    started_topic = threading.Event()
+    release_topic = threading.Event()
     release_plan = threading.Event()
     release_chat = threading.Event()
+    topic = "帮我探索反应时的分布"
     question = "请复核反应时的有效数量和中位数"
 
     def service(prompt, data):
+        if data.get("direction") == topic:
+            started_topic.set()
+            assert release_topic.wait(35)
+            return respond(prompt, data)
         chat = "追问分类" in prompt
         plan = "设计一个" in prompt
         if chat and data["text"] != question:
@@ -129,9 +136,31 @@ def scenario(page, bridge, tmp, shot):
     with MonkeyPatch.context() as patch, ThreadPoolExecutor(1) as pool:
         use_installed_runtime(patch, tmp / "exploration-runtime")
         concurrent_chat(page, bridge, pool)
-        page.get_by_text("打开示例项目").first.click()
+        open_trials(page, bridge, tmp)
+        # The first message is an exploration job, before any analysis exists.
+        composer = page.locator(".composer textarea")
+        progress = page.locator(".chatProgress")
+        first_message = page.locator(".bubble.user").filter(has_text=topic)
+        composer.fill(topic)
+        composer.press("Enter")
+        try:
+            first_message.wait_for(timeout=2500)
+            assert first_message.count() == 1 and not composer.input_value()
+            assert not composer.is_editable() and page.locator(".composer .send").is_disabled()
+            progress.get_by_role("status").wait_for()
+            page.locator("main .questionBox button:enabled").filter(has_text="取消探索").wait_for()
+            assert started_topic.wait(30)
+            progress.get_by_role("button", name="取消", exact=True).click()
+            page.get_by_text("已取消探索，输入已保留。").wait_for(timeout=4000)
+            assert composer.is_editable() and composer.input_value() == topic
+            assert not first_message.count() and not progress.count()
+            assert not bridge._p.info["nodes"]
+        finally:
+            release_topic.set()
         button("帮我探索数据").click()
         page.locator("main .promptItem").first.wait_for(timeout=90000)
+        assert composer.input_value() == topic and not first_message.count()
+        composer.fill("")
         overview = page.locator("main .localRounds")
         assert not bridge._p.info["nodes"]
         verify(overview)
@@ -144,9 +173,9 @@ def scenario(page, bridge, tmp, shot):
         button("项目概览").click()
         page.locator("main .promptItem").first.click()
         try:
-            progress = page.locator("main .activeRun .localRounds")
-            progress.get_by_text("本机探索 · 1 轮").wait_for()
-            assert not progress.locator("button").count()
+            plan_progress = page.locator("main .activeRun .localRounds")
+            plan_progress.get_by_text("本机探索 · 1 轮").wait_for()
+            assert not plan_progress.locator("button").count()
             assert not page.locator(".overlay").count()
         finally:
             release_plan.set()
@@ -164,8 +193,11 @@ def scenario(page, bridge, tmp, shot):
             "(b) => b.clientHeight < b.closest('.thread').clientHeight / 2"
         ), "A short reply must not occupy the entire conversation panel."
         send(question)
-        progress = page.locator(".chatProgress")
+        pending = page.locator(".bubble.user").filter(has_text=question)
         try:
+            pending.wait_for(timeout=2500)
+            assert pending.count() == 1 and not composer.input_value()
+            assert not composer.is_editable() and page.locator(".composer .send").is_disabled()
             progress.get_by_text("本机探索 · 1 轮").wait_for()
             assert not progress.locator(".probeAction").count()
             assert not page.locator(".overlay").count()
@@ -174,10 +206,12 @@ def scenario(page, bridge, tmp, shot):
             assert not page.locator(".composer textarea").input_value()
             page.locator(".pathDraft").filter(has_text="配对样本").last.click()
             progress.get_by_text("本机探索 · 1 轮").wait_for()
+            assert pending.count() == 1 and not composer.is_editable()
             shot("chat-progress")
             progress.get_by_role("button", name="取消").click()
-            page.wait_for_function("document.body.innerText.includes('正在取消')")
-            page.wait_for_function("!document.querySelector('.chatProgress .localRounds')")
+            page.get_by_text("已取消追问，输入已保留。").wait_for(timeout=4000)
+            assert composer.is_editable() and composer.input_value() == question
+            assert not pending.count() and not progress.count()
         finally:
             release_chat.set()
         page.get_by_text("已取消追问，输入已保留。").wait_for()
@@ -188,6 +222,7 @@ def scenario(page, bridge, tmp, shot):
         answer.get_by_role("button", name="保存为分支").wait_for(timeout=90000)
         assert len(bridge._p.info["nodes"]) == 2
         assert len(plan["messages"]) == 4
+        assert pending.count() == 1 and composer.is_editable() and not composer.input_value()
         verify(answer)
         shot("chat-result")
         page.get_by_role("button", name="Switch to English").click()

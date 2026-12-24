@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import base64
 import copy
+import json
+import time
+import tomllib
 import uuid
 from collections import OrderedDict
 from contextlib import nullcontext
+from functools import cache
 from weakref import WeakKeyDictionary
 import os
 import re
@@ -13,12 +17,12 @@ import threading
 import traceback
 from pathlib import Path
 
+import httpx
 import webview
 
 from . import (
     artifacts,
     datasets,
-    examples,
     history,
     proposals,
     purge,
@@ -46,6 +50,85 @@ _MODEL_REQUESTS = {
     "repairChart",
 }
 
+_RELEASES_API = "https://api.github.com/repos/glutamate-coder/DataLab/releases"
+_RELEASES_PAGE = "https://github.com/glutamate-coder/DataLab/releases"
+
+
+@cache
+def _app_version():
+    # Both the source tree and verified Windows bundle include this exact file.
+    with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as stream:
+        return tomllib.load(stream)["project"]["version"]
+
+
+def _latest_release():
+    # Numeric preview releases are often marked prerelease on GitHub. Inspect
+    # the public list, never an API URL or download link from a release body.
+    start = time.monotonic()
+    data = bytearray()
+    with httpx.stream(
+        "GET",
+        _RELEASES_API,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "DataLab"},
+        timeout=4,
+        follow_redirects=False,
+        trust_env=False,
+    ) as response:
+        if response.status_code != 200:
+            return None
+        for chunk in response.iter_bytes():
+            if len(data) + len(chunk) > 2 * 1024 * 1024 or time.monotonic() - start > 6:
+                return None
+            data.extend(chunk)
+    releases = json.loads(data)
+    if not isinstance(releases, list):
+        return None
+    versions = []
+    for item in releases:
+        if not isinstance(item, dict) or item.get("draft"):
+            continue
+        tag = item.get("tag_name")
+        if isinstance(tag, str) and re.fullmatch(r"v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}", tag):
+            versions.append(tuple(map(int, tag[1:].split("."))))
+    return max(versions, default=None)
+
+
+class _UpdateCheck:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.result = None
+        self.expiry = 0
+
+    def check(self, *, manual, online):
+        version = _app_version()
+        result = {"version": version, "latest": None, "status": "unavailable"}
+        if os.environ.get("DATALAB_DISABLE_UPDATE_CHECK") == "1":
+            return {**result, "reason": "disabled"}
+        # Share an in-flight check, but allow explicit retries and retry a
+        # failed check when the browser reports connectivity has returned.
+        previous = self.result
+        with self.lock:
+            if self.result is not None:
+                retry = manual or (online and self.result["status"] == "unavailable")
+                if previous is not self.result or (not retry and time.monotonic() < self.expiry):
+                    return self.result.copy()
+            try:
+                latest = _latest_release()
+            except (httpx.TransportError, OSError):
+                result["reason"] = "network"
+            except (httpx.HTTPError, ValueError, RecursionError):
+                result["reason"] = "service"
+            else:
+                if latest is None:
+                    result["reason"] = "service"
+                else:
+                    local = tuple(map(int, version.split(".")))
+                    result["status"] = "available" if latest > local else "current"
+                    result["latest"] = ".".join(map(str, latest))
+            self.expiry = time.monotonic() + (60 if result["status"] == "unavailable" else 6 * 3600)
+            self.result = result
+            return result.copy()
+
 
 def _window_title(cfg):
     return (
@@ -65,6 +148,7 @@ class Bridge:
         self._draft_targets = {}
         self._draft_lock = threading.Lock()
         self._lock = threading.Lock()
+        self._updates = _UpdateCheck()
         self._tasks = Tasks()
         self._layouts = LayoutRepairs()
         self._project_layouts = WeakKeyDictionary()
@@ -75,7 +159,12 @@ class Bridge:
         self._env_error = ""
 
     def pulse(self):
-        return dict(**self._tasks.pulse(), env=self._env, error=self._env_error)
+        p = self._p
+        return dict(
+            **self._tasks.pulse(), env=self._env, error=self._env_error,
+            preparation_instance=p.instance if p else None,
+            preparations=runner.preparations(p.base) if p else [],
+        )
 
     def cancel(self, node_id):
         return self._tasks.cancel(node_id)
@@ -127,6 +216,9 @@ class Bridge:
         # Model calls own a fixed project reference and never monopolize the UI bridge.
         lock = self._lock
         if action in _MODEL_REQUESTS or action in (
+            "about",
+            "checkUpdates",
+            "openReleases",
             "modelWindow",
             "testProvider",
             "finishClose",
@@ -179,20 +271,26 @@ class Bridge:
                             worker.info = input_snapshot(p)
             if action == "chat":
                 request_id = a.get("request_id") or uuid.uuid4().hex
-                running = self._tasks.start_chat(p, request_id)
+                running = self._tasks.start_chat(p, request_id, a["node_id"])
             else:
                 ticket = self._tasks.retain_request(p)
         if action == "chat":
             try:
+                worker.agent.cancel = running["cancel"]
                 return worker.chat(
                     a["node_id"],
                     a["text"],
                     a.get("at"),
                     cancel=running["cancel"],
                     publish=running["publish"],
+                    request_id=request_id,
+                    begin_commit=running["begin_commit"],
                 )
-            except Cancelled:
-                return {"cancelled": True}
+            except Exception as exc:
+                # A provider may time out or fail after the user has already cancelled.
+                if isinstance(exc, Cancelled) or running["cancel"].is_set():
+                    return {"cancelled": True}
+                raise
             finally:
                 self._tasks.finish_chat(request_id)
         try:
@@ -253,6 +351,15 @@ class Bridge:
             self._tasks.release_request(ticket)
 
     def _dispatch(self, action, a):
+        if action == "about":
+            return {"version": _app_version()}
+        if action == "checkUpdates":
+            return self._updates.check(manual=a.get("manual") is True, online=a.get("online") is True)
+        if action == "openReleases":
+            if a:
+                raise ValueError("仅支持打开 DataLab 官方发布页。")
+            os.startfile(_RELEASES_PAGE)
+            return True
         if action in _MODEL_REQUESTS:
             return self._model_request(action, a)
         if action in ("acceptChartRepair", "discardChartRepair"):
@@ -278,6 +385,8 @@ class Bridge:
         if action == "saveSettings":
             return cfg.change(a, detect_window=False)
         if action == "open":
+            if a.keys() - {"recent", "case", "name"}:
+                raise ValueError("无法识别项目打开方式。")
             if a.get("recent"):
                 if a["recent"] not in cfg.v["recent"]:
                     raise ValueError("未知的最近项目")
@@ -286,12 +395,6 @@ class Bridge:
                 root = showcase.open_case(
                     cfg.path.parent / "示例项目" / "实测", a["case"]
                 )
-                return self._open(root)
-            if a.get("demo"):
-                root = cfg.path.parent / "示例项目" / examples.DEMO_NAME
-                if not root.exists():
-                    root.mkdir(parents=True)
-                    examples.make(root)
                 return self._open(root)
             choice = self._choose(webview.FileDialog.FOLDER)
             if not choice:
@@ -518,7 +621,10 @@ class Bridge:
 
             return reference(p, a["source"])
         if action == "explore":
-            return self._tasks.explore(p, a.get("direction", ""), a.get("previous", []))
+            return self._tasks.explore(
+                p, a.get("direction", ""), a.get("previous", []),
+                from_assistant=a.get("from_assistant") is True,
+            )
         if action == "design":
             preview, self._sample_preview = self._sample_preview, None
             if "sample_token" in a:

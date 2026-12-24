@@ -2,10 +2,9 @@
 
 from pytest import MonkeyPatch
 
-from lab import examples
-
 from .path_fixtures import use_installed_runtime
-from .ui_smoke import main
+from .scenarios import make_trials
+from .ui_smoke import main, open_trials
 
 
 def reply(prompt, data):
@@ -160,17 +159,16 @@ def edit_prior_stage(page, bridge, tmp, shot):
 
 
 def scenario(page, bridge, tmp, shot):
-    root = tmp / "示例项目" / examples.DEMO_NAME
-    root.mkdir(parents=True)
-    examples.make(root)
     bridge._agent.ask = reply
 
     def click(name):
         page.get_by_text(name, exact=True).first.click()
 
     with MonkeyPatch.context() as patch:
+        root = tmp / "trials"
+        make_trials(root)
         use_installed_runtime(patch, root)
-        click("打开示例项目")
+        open_trials(page, bridge, tmp)
         page.locator(".questionBox textarea").fill("分析正确试次的典型反应时间")
         click("生成方案")
         page.get_by_text("细化第一阶段").wait_for()

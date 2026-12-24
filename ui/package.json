@@ -1,6 +1,6 @@
 {
   "name": "datalab-ui",
-  "version": "0.2.2",
+  "version": "0.2.6",
   "license": "MIT",
   "private": true,
   "type": "module",

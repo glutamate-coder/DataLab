@@ -68,8 +68,8 @@ LangString Review ${LANG_ENGLISH} "Installation folder"
 LangString Review ${LANG_SIMPCHINESE} "安装目录"
 LangString Ready ${LANG_ENGLISH} "Open ${PRODUCT} from the Start menu when you are ready.$\r$\n$\r$\nOn first launch, stay online while the startup window sets up Python and dependencies. Once the app opens, you can explore the examples without an API key."
 LangString Ready ${LANG_SIMPCHINESE} "请从开始菜单打开 ${PRODUCT}。$\r$\n$\r$\n首次启动时请保持联网，等待启动窗口完成 Python 和依赖准备。打开工作台后，无需 API 密钥即可浏览示例。"
-LangString un.RemoveInfo ${LANG_ENGLISH} "Close DataLab before removal. Projects, settings, credentials, sample copies and downloaded environments are kept."
-LangString un.RemoveInfo ${LANG_SIMPCHINESE} "卸载前请关闭 DataLab。项目、设置、凭据、示例副本及已下载的运行环境会保留。"
+LangString un.RemoveInfo ${LANG_ENGLISH} "Close DataLab first. Setup removes this version and its managed desktop environment. Projects, project environments, settings, credentials and sample copies are kept."
+LangString un.RemoveInfo ${LANG_SIMPCHINESE} "请先关闭 DataLab。卸载将清理本版本的程序和专用桌面环境，保留项目、项目环境、设置、凭据和示例副本。"
 LangString Occupied ${LANG_ENGLISH} "Choose a new or empty local folder. Existing files (including .venv) and linked directories cannot be used.$\r$\n$INSTDIR"
 LangString Occupied ${LANG_SIMPCHINESE} "请选择新的本地目录或空文件夹。不能使用含有文件（包括 .venv）的目录或链接目录。$\r$\n$INSTDIR"
 LangString Conflict ${LANG_ENGLISH} "This version is already installed or a shortcut has the same name. Uninstall this version first, move the conflicting shortcut, or clear the desktop option."
@@ -356,6 +356,17 @@ FunctionEnd
 
 Section "Uninstall"
   SetOutPath "$TEMP"
+  Call un.CheckPath
+  IfErrors failed
+  ; Use the copy embedded at build time, never an executable from the installed .venv.
+  IfFileExists "$INSTDIR\.venv\.datalab-files-v1" 0 environmentDone
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\EnvironmentCleanup.exe" "payload\DataLab.exe"
+  IfErrors failed
+  ExecWait '"$PLUGINSDIR\EnvironmentCleanup.exe" --remove-managed-venv "$INSTDIR"' $0
+  IfErrors failed
+  StrCmp $0 "0" 0 failed
+environmentDone:
   ClearErrors
   !include "remove.nsh"
   IfErrors failed
@@ -379,7 +390,7 @@ Section "Uninstall"
     DeleteRegKey HKCU "${REGKEY}"
   ${EndIf}
   Delete "$INSTDIR\Uninstall.exe"
-  ; Only empty directories are removed. Never recurse into personal files or .venv.
+  ; Only empty directories are removed after both file lists have been processed.
   !include "directories.nsh"
   RMDir "$INSTDIR"
   Goto done

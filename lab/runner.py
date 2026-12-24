@@ -8,9 +8,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import tomllib
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -22,6 +25,228 @@ from .sandbox import NO_WINDOW, isolation
 BASE = Path(__file__).resolve().parents[1] / "runtime"
 WORKER = Path(__file__).with_name("worker.txt")
 ENV_LOCKS = {}
+PYPI = "https://pypi.org/simple"
+FILES = "https://files.pythonhosted.org/packages/"
+TUNA = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/"
+_INSTALLS = {}
+_PREPARING = {}
+_INSTALL_LOCK = threading.RLock()
+_WIN_WHEEL = re.compile(
+    r"-(?:cp3(?:[7-9]|1[012])|(?:py2\.)?py3)-(?:cp312|abi3|none)-(?:win_amd64|any)\.whl$"
+)
+
+
+class InstallProgress:
+    """Per-environment progress, independent of interpreter execution time."""
+
+    def __init__(self, extras, clock=time.monotonic):
+        self.clock = clock
+        self.started = self.last = clock()
+        self.extras = list(extras)
+        self.source = ""
+        self.step, self.percent = 1, 5
+        self.pending, self.done = {}, set()
+        self.total = self.completed = 0
+        self.rate = None
+
+    def start(self, operation, source, total):
+        with _INSTALL_LOCK:
+            self.source = source
+            self.step = 2 if operation == "lock" else 3
+            self.percent = max(self.percent, 10 if operation == "lock" else 20)
+            self.total = total
+            self.pending.clear()
+            self.last = self.begin = self.clock()
+            self.baseline, self.rate = self.completed, None
+
+    def observe(self, line):
+        with _INSTALL_LOCK:
+            line = line.strip()
+            match = re.fullmatch(r"Downloading ([\w.-]+) \((\d+(?:\.\d+)?)\s*MiB\)", line)
+            if match:
+                if not self.pending and self.completed == self.baseline:
+                    self.begin = self.clock()
+                self.pending[match[1]] = float(match[2])
+            elif line.startswith("Downloaded "):
+                name = line.split()[-1]
+                size = self.pending.pop(name, 0)
+                if size and name not in self.done:
+                    self.done.add(name)
+                    self.completed += size
+                    seconds = self.clock() - self.begin
+                    if seconds >= 3:
+                        self.rate = (self.completed - self.baseline) / seconds
+                    if self.total:
+                        observed = 20 + int(62 * min(1, self.completed / self.total))
+                        self.percent = max(self.percent, observed)
+            elif line.startswith(("Prepared ", "Installed ", "Checked ")):
+                self.pending.clear()
+                self.step = 4
+                self.percent = max(self.percent, 86 if line.startswith("Prepared ") else 98)
+            else:
+                return
+            self.last = self.clock()
+
+    def snapshot(self):
+        with _INSTALL_LOCK:
+            now = self.clock()
+            elapsed, quiet = now - self.started, now - self.last
+            # uv reports only large files. Use a rough initial allowance, then
+            # observed aggregate throughput, including concurrent downloads.
+            remaining = None
+            if quiet < 45:
+                if self.step == 4:
+                    remaining = 10 - quiet
+                elif self.rate and self.total:
+                    remaining = max(0, self.total - self.completed) / self.rate + 10 - quiet
+                else:
+                    remaining = 90 - elapsed
+            return dict(
+                extras=self.extras, source=self.source, step=self.step, percent=self.percent,
+                package=next(iter(self.pending), ""), elapsed=int(elapsed),
+                remaining=round(remaining) if remaining and remaining >= 1 else None,
+            )
+
+
+def preparations(base):
+    with _INSTALL_LOCK:
+        return [
+            view.snapshot() for path, view in _INSTALLS.items()
+            if path == base / "runtime" or path.parent == base / "environments"
+        ]
+
+
+def preparation(thread):
+    with _INSTALL_LOCK:
+        view = _INSTALLS.get(_PREPARING.get(thread))
+        return view.snapshot() if view else None
+
+
+@contextmanager
+def _prepare_environment(runtime):
+    # Record the caller before taking the environment lock so concurrent runs
+    # waiting for the same installation see its progress too.
+    thread = threading.current_thread()
+    with _INSTALL_LOCK:
+        _PREPARING[thread] = runtime
+    try:
+        with ENV_LOCKS.setdefault(runtime, threading.RLock()):
+            yield
+    finally:
+        with _INSTALL_LOCK:
+            _PREPARING.pop(thread, None)
+
+
+@contextmanager
+def _track_install(runtime, extras):
+    with _INSTALL_LOCK:
+        view = _INSTALLS[runtime] = InstallProgress(extras)
+    try:
+        yield view
+    finally:
+        with _INSTALL_LOCK:
+            _INSTALLS.pop(runtime, None)
+
+
+def _run_uv(args, cwd, env, report):
+    with subprocess.Popen(
+        args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        encoding="utf8", errors="replace", creationflags=NO_WINDOW,
+    ) as proc:
+        watchdog = threading.Timer(420, proc.kill)
+        watchdog.daemon = True
+        watchdog.start()
+        tail = ""
+        try:
+            for line in proc.stdout:
+                tail = (tail + line)[-1600:]
+                report(line)
+            if proc.wait():
+                raise RuntimeError("准备依赖失败\n" + (tail.strip() or "下载超时或进程意外结束"))
+        finally:
+            watchdog.cancel()
+
+
+def _check_lock(raw):
+    packages = tomllib.loads(raw)["package"]
+    budget = 0
+    for item in packages:
+        if item.get("source") not in ({"virtual": "."}, {"registry": PYPI}):
+            raise ValueError("环境锁文件包含非 PyPI 来源")
+        sizes = []
+        for file in [*item.get("wheels", []), item.get("sdist")]:
+            if not file:
+                continue
+            if not file["url"].startswith(FILES) or not re.fullmatch(
+                r"sha256:[a-f0-9]{64}", file.get("hash", "")
+            ):
+                raise ValueError("依赖来源或校验信息无效")
+            if _WIN_WHEEL.search(file["url"]):
+                sizes.append(file.get("size", 0))
+        if sizes and max(sizes) >= 1024**2:
+            budget += max(sizes)
+    return budget / 1024**2
+
+
+def _install(runtime, raw, resolve, repair, view):
+    """Use temporary mirror URLs without rewriting saved project/replay locks."""
+    uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv.exe")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "VIRTUAL_ENV", "PYTHON"))}
+    env.update(
+        UV_LINK_MODE="copy",
+        UV_PROJECT_ENVIRONMENT=str((runtime / ".venv").absolute()),
+        UV_CONCURRENT_DOWNLOADS="3",
+    )
+    lock = runtime / "uv.lock"
+    # Prefer already reviewed versions when resolving an approved addition.
+    original = (lock if lock.exists() else BASE / "uv.lock").read_text("utf8")
+    budget = _check_lock(original)
+    sources = (True, False)
+    for operation in (["lock", "sync"] if resolve else ["sync"]):
+        for mirror in sources:
+            view.start(operation, "mirror" if mirror else "official", budget)
+            # --locked reads file URLs from uv.lock, even with a custom index.
+            # Keep the official registry identity for sync and cache reuse.
+            index = TUNA + "simple" if mirror and operation == "lock" else PYPI
+            inputs = original
+            if mirror:
+                inputs = inputs.replace(FILES, TUNA + "packages/").replace(PYPI, index)
+            args = [
+                uv, operation, "--system-certs", "--no-config", "--no-build",
+                "--index-url", index, "--python", sys.executable,
+            ]
+            if operation == "sync":
+                args += ["--locked", "--no-install-project"]
+                if repair:
+                    args.append("--reinstall")
+            child = env.copy()
+            if mirror:
+                child.update(UV_HTTP_RETRIES="0", UV_HTTP_CONNECT_TIMEOUT="8", UV_HTTP_TIMEOUT="25")
+            with tempfile.TemporaryDirectory(prefix="DataLab-uv-", ignore_cleanup_errors=True) as tmp:
+                work = Path(tmp)
+                (work / "pyproject.toml").write_text(raw, "utf8")
+                staged = work / "uv.lock"
+                staged.write_text(inputs, "utf8", newline="\n")
+                try:
+                    _run_uv(args, work, child, view.observe)
+                    if operation == "lock":
+                        result = staged.read_text("utf8")
+                        if mirror:
+                            result = result.replace(TUNA + "simple", PYPI)
+                            result = result.replace(TUNA + "packages/", FILES)
+                        budget = _check_lock(result)
+                        original = result
+                except (RuntimeError, ValueError, KeyError):
+                    if not mirror:
+                        raise
+                    # Avoid retrying an unavailable mirror again at the next phase.
+                    sources = (False,)
+                    continue
+                break
+    if resolve:
+        pending = runtime / (".lock-" + uuid.uuid4().hex)
+        pending.write_text(original, "utf8", newline="\n")
+        pending.replace(lock)
 
 
 def select_environment(runtime, extras, restore=None):
@@ -71,54 +296,13 @@ def safe_package(name):
 
 
 def prepare(runtime, extras=(), repair=False, restore=None):
-    with ENV_LOCKS.setdefault(runtime, threading.RLock()):
+    with _prepare_environment(runtime):
         runtime.mkdir(parents=True, exist_ok=True)
-        uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv.exe")
-
-        def cmd(*args):
-            proc = subprocess.run(
-                [
-                    uv,
-                    *args,
-                    "--system-certs",
-                    "--no-config",
-                    "--no-build",
-                    "--index-url",
-                    "https://pypi.org/simple",
-                    "--python",
-                    sys.executable,
-                ],
-                cwd=runtime,
-                capture_output=True,
-                encoding="utf8",
-                errors="replace",
-                timeout=420,
-                creationflags=NO_WINDOW,
-                env={
-                    **{
-                        k: v
-                        for k, v in os.environ.items()
-                        if not k.startswith(("UV_", "VIRTUAL_ENV", "PYTHON"))
-                    },
-                    "UV_LINK_MODE": "copy",
-                },
-            )
-            if proc.returncode:
-                raise RuntimeError("准备依赖失败\n" + proc.stderr[-1600:])
-
         # Only generate manifests from our own template and previously approved package names.
         manifest = runtime / "pyproject.toml"
         lock = runtime / "uv.lock"
         added = runtime / "approved.json"
-
-        def valid_lock(p):
-            for item in tomllib.loads(p.read_text("utf8"))["package"]:
-                src = item.get("source", {})
-                if src != {"virtual": "."} and src != {"registry": "https://pypi.org/simple"}:
-                    raise ValueError("环境锁文件包含非 PyPI 来源")
-                for w in item.get("wheels", []):
-                    if not w["url"].startswith("https://files.pythonhosted.org/"):
-                        raise ValueError("未知软件源")
+        incomplete = runtime / ".sync-pending"
 
         chosen = json.loads(added.read_text("utf8")) if added.exists() else []
         if restore:
@@ -130,24 +314,26 @@ def prepare(runtime, extras=(), repair=False, restore=None):
                 "dependencies = [", "dependencies = [\n " + ", ".join(map(json.dumps, chosen)) + ","
             )
         changed = not manifest.exists() or manifest.read_text("utf8") != raw
-        if changed:
-            manifest.write_text(raw, "utf8")
+        resolve = bool(chosen and not restore and (changed or not lock.exists()))
         if restore or not chosen:
             source = (restore or BASE) / "uv.lock"
-            valid_lock(source)
+            _check_lock(source.read_text("utf8"))
             if not lock.exists() or io.sha(lock) != io.sha(source):
                 shutil.copyfile(source, lock)
                 changed = True
-        else:
-            if lock.exists():
-                valid_lock(lock)
-            if changed or not lock.exists():
-                cmd("lock")
-        valid_lock(lock)
-        if repair or changed or not (runtime / ".venv/Lib/site-packages/numpy").exists():
+        installed = added.exists() and (runtime / ".venv/Lib/site-packages/numpy").exists()
+        if repair or changed or resolve or not installed or incomplete.exists():
+            # A failed sync may leave numpy in a partially updated environment.
+            incomplete.touch()
             for flag in runtime.glob(".acl-*"):
                 flag.unlink()
-            cmd("sync", "--locked", "--no-install-project", *(["--reinstall"] if repair else []))
+            with _track_install(runtime, chosen) as view:
+                _install(runtime, raw, resolve, repair, view)
+            if changed:
+                manifest.write_text(raw, "utf8")
+            incomplete.unlink()
+        else:
+            _check_lock(lock.read_text("utf8"))
         if not added.exists() or json.loads(added.read_text("utf8")) != chosen:
             save(added, chosen)
         return packages(runtime)

@@ -135,7 +135,7 @@ def _install_command(setup: Path, *, directory: Path | None = None, desktop=True
     return subprocess.list2cmdline(args) + (f" /D={directory}" if directory is not None else "")
 
 
-def exercise(setup: Path, version: str, hashes: dict) -> None:
+def exercise(setup: Path, version: str, hashes: dict, *, check_environment=False) -> None:
     """Run the exact EXE with both shortcuts and install records isolated under TEMP."""
     from win32com.client import Dispatch
 
@@ -204,7 +204,7 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
             # NSIS runs a temporary copy which can outlive its parent and the
             # installed EXE. Wait for that copy to stop holding its image open
             # before the disposable TEMP directory is cleaned up.
-            for _ in range(200):
+            for _ in range(1200 if check_environment else 200):
                 if not (home / "Uninstall.exe").exists() and not menu.exists():
                     try:
                         for copy in base.glob("~nsu*.tmp/Un.exe"):
@@ -229,7 +229,24 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
                 check=True, cwd=location, timeout=90, env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
+            if check_environment and location == default:
+                local = base / "Local"
+                local.mkdir()
+                for _ in range(2):
+                    subprocess.run(
+                        [location / "DataLab.exe", "--prepare"], check=True, cwd=location,
+                        env={**env, "LOCALAPPDATA": str(local)}, timeout=600,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                if not (location / ".venv/Scripts/python.exe").is_file():
+                    raise RuntimeError("启动器未创建桌面环境")
             uninstall(location)
+            if check_environment and location == default:
+                if location.exists():
+                    raise RuntimeError(f"卸载后安装目录未清空 {list(location.iterdir())[:4]}")
+                install()
+                uninstall()
+                print("OK managed environment removed and same-path reinstall", flush=True)
 
         default.mkdir(parents=True, exist_ok=True)
         install(with_desktop=False)
@@ -268,7 +285,7 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
         uninstall(keep_desktop=other)
 
 
-def build(archive: Path, expected: str, output: Path, offline: bool = False):
+def build(archive: Path, expected: str, output: Path, offline: bool = False, *, check_environment=False):
     if os.name != "nt":
         raise OSError("请在 Windows x64 上构建")
     with tempfile.TemporaryDirectory(prefix="DataLab-setup-") as tmp:
@@ -291,7 +308,7 @@ def build(archive: Path, expected: str, output: Path, offline: bool = False):
         )
         setup = work / f"DataLab-{version}-Setup-Windows.exe"
         sha = release.digest(setup.read_bytes())
-        exercise(setup, version, hashes)
+        exercise(setup, version, hashes, check_environment=check_environment)
         print(f"OK  {len(hashes)} files, locations, shortcuts, launcher, reinstall, safe removal")
         output.mkdir(parents=True, exist_ok=True)
         target = output / setup.name
@@ -315,7 +332,10 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True, help="expected SHA-256 of the ZIP")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--offline", action="store_true", help="require local NSIS cache")
+    parser.add_argument("--check-environment", action="store_true",
+                        help="also prepare real dependencies twice and check removal and reinstall (may download)")
     args = parser.parse_args()
-    path, sha = build(args.archive, args.sha256, args.output or args.archive.parent, args.offline)
+    path, sha = build(args.archive, args.sha256, args.output or args.archive.parent, args.offline,
+                      check_environment=args.check_environment)
     print(path)
     print("SHA-256", sha)

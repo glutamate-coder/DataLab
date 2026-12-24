@@ -263,7 +263,7 @@ class Inquiry:
         )
         return result
 
-    def finish(self, answer="", target=None):
+    def finish(self, answer="", target=None, *, defer_record=False):
         self.check()
         if not self.session.rounds:
             return None
@@ -274,7 +274,8 @@ class Inquiry:
             record["title"] = brief(purpose)
         if answer:
             record["answer"] = answer
-        self.project.temporary.add(record)
+        if not defer_record:
+            self.project.temporary.add(record)
         if target is not None:
             target["inquiry_id"] = record["id"]
         return record

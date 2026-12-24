@@ -161,6 +161,7 @@ def check(path, expected):
             check=False,
             env={
                 **os.environ,
+                "DATALAB_DISABLE_UPDATE_CHECK": "1",
                 "PATH": os.pathsep.join(map(str, [root / "tools", system, system.parent])),
             },
             timeout=600,

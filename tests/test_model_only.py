@@ -1,4 +1,4 @@
-"""The demo must use the same model boundary as any other folder."""
+"""Opening local files is offline. Model features require a working provider."""
 
 import threading
 from pathlib import Path
@@ -6,23 +6,25 @@ from pathlib import Path
 import httpx
 import pytest
 
-from lab import examples
 from lab.agent import Agent, Settings
 from lab.desktop import Bridge
 from lab.project import Project
 
 from .path_fixtures import use_installed_runtime
+from .scenarios import make_trials
 
 
-def test_offline_demo_has_no_synthetic_interactions(tmp_path, monkeypatch):
-    bridge = Bridge(Settings(tmp_path))
+def test_local_files_can_be_inspected_without_a_model(tmp_path, monkeypatch):
+    make_trials(tmp_path)
+    bridge = Bridge(Settings(tmp_path / ".testing"))
+    bridge._choose = lambda *_: [str(tmp_path)]
     use_installed_runtime(monkeypatch, tmp_path)
 
     def unexpected(*args, **kwargs):
         pytest.fail("Opening and viewing must be offline")
 
     monkeypatch.setattr(httpx, "post", unexpected)
-    state = bridge.call("open", {"demo": True})["data"]
+    state = bridge.call("open")["data"]
     assert state["nodes"] == [] and state["selected"]
     assert bridge.call("inspect", {"file": state["selected"][0]})["ok"]
     for name, args in [
@@ -37,7 +39,7 @@ def test_offline_demo_has_no_synthetic_interactions(tmp_path, monkeypatch):
 
 
 def test_real_contract_no_fallback_or_canned_suggestions(tmp_path, monkeypatch):
-    examples.make(tmp_path)
+    make_trials(tmp_path)
     cfg = Settings(tmp_path / ".testing")
     cfg.v.update(enabled=True, model="test-model")
     agent = Agent(cfg)
@@ -77,7 +79,7 @@ def test_real_contract_no_fallback_or_canned_suggestions(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent, "ask", respond)
     assert p.suggest()[0]["question"] == "模型返回的问题"
-    n = p.draft("与示例无关的问题")
+    n = p.draft("数据有多少行？")
     assert n["plan"]["engine"] == "ai"
     assert n["plan_model"] == "test-model"
     assert not any("Python 主体" in c for c in calls)
@@ -97,7 +99,7 @@ def test_real_contract_no_fallback_or_canned_suggestions(tmp_path, monkeypatch):
 
 
 def test_failed_model_does_not_invent_a_plan(tmp_path, monkeypatch):
-    examples.make(tmp_path)
+    make_trials(tmp_path)
     cfg = Settings(tmp_path / ".testing")
     cfg.v.update(enabled=True, model="test")
     p = Project(tmp_path, Agent(cfg))
@@ -120,7 +122,6 @@ def test_no_domain_shortcuts():
         "本地示例",
     ):
         assert shortcut not in text
-    assert not any(hasattr(examples, k) for k in ("suggestions", "source_block", "local_plan"))
 
 
 def test_wrong_step_never_looks_like_a_model_message(tmp_path):
@@ -138,7 +139,7 @@ def test_wrong_step_never_looks_like_a_model_message(tmp_path):
     assert not n["messages"]
 
 
-def test_old_presets_preserved_without_running_demo_code(tmp_path, monkeypatch):
+def test_old_presets_require_a_new_plan_before_running(tmp_path):
     from .path_fixtures import project
 
     p = project(tmp_path, True)
@@ -148,14 +149,8 @@ def test_old_presets_preserved_without_running_demo_code(tmp_path, monkeypatch):
 
     n["plan_hash"] = digest(n["plan"])
     p.persist()
-    old = tmp_path / "示例项目" / "四类研究数据"
-    old.mkdir(parents=True)
-    sample = old / "已有记录.txt"
-    sample.write_text("原件", encoding="utf8")
-    bridge = Bridge(Settings(tmp_path))
-    monkeypatch.setattr("lab.runner.prepare", lambda *args: None)
-    assert bridge.call("open", {"demo": True})["data"]["root"] != str(old)
-    assert sample.read_text("utf8") == "原件"
+    p = Project(tmp_path, p.agent)
+    n = p.node(n["id"])
     with pytest.raises(ValueError, match="旧版预设"):
         p.reserve(n["id"], [])
     assert not n.get("folder")

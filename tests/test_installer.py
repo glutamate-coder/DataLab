@@ -1,11 +1,156 @@
 """Installer input, script generation and non-destructive uninstall contract."""
 
+import os
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from scripts import installer, release
+
+
+@pytest.fixture(scope="module")
+def environment_helper(tmp_path_factory):
+    """Exercise the launcher's ownership rules without installing Python or touching a profile."""
+    if os.name != "nt":
+        pytest.skip("Windows environment ownership requires .NET Framework")
+    work = tmp_path_factory.mktemp("venv-test")
+    harness = work / "EnvTest.cs"
+    harness.write_text("""
+using System;
+using System.IO;
+class EnvTest {
+    static void Main(string[] args) {
+        string root = args[1];
+        if (args[0] == "create" || args[0] == "partial") {
+            string owner = DesktopEnvironment.Begin(root);
+            if (owner == null) throw new Exception("Fresh installation was not recognised");
+            string env = Path.Combine(root, ".venv");
+            Directory.CreateDirectory(Path.Combine(env, "Scripts"));
+            File.WriteAllText(Path.Combine(env, "pyvenv.cfg"), "config");
+            File.WriteAllText(Path.Combine(env, "Scripts", "python.exe"), "python");
+            DesktopEnvironment.Record(root, owner, args[0] != "partial");
+        } else if (args[0] == "retry") {
+            string owner = DesktopEnvironment.Begin(root);
+            if (owner == null) throw new Exception("Retry lost ownership");
+            File.WriteAllText(Path.Combine(root, ".venv", "new-package"), "downloaded");
+            DesktopEnvironment.Record(root, owner);
+        } else if (args[0] == "reuse") {
+            if (DesktopEnvironment.Begin(root) != null) throw new Exception("Adopted existing environment");
+        } else {
+            DesktopEnvironment.Remove(root);
+        }
+    }
+}
+""", "utf8")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    exe = work / "env-test.exe"
+    subprocess.run(
+        [compiler, "/nologo", "/codepage:65001", "/main:EnvTest", "/r:System.Runtime.Serialization.dll",
+         "/out:env-test.exe", installer.ROOT / "scripts/WindowsLauncher.cs", harness],
+        cwd=work, check=True, timeout=30,
+    )
+
+    def run(action, root):
+        assert root.resolve().is_relative_to(work.parent) and not root.is_junction()
+        subprocess.run([exe, action, root], cwd=work, check=True, timeout=45)
+
+    return run
+
+
+def test_clean_only_owned_desktop_files(tmp_path, environment_helper):
+    root = tmp_path / "安装 测试"
+    root.mkdir()
+    (root / "Uninstall.exe").touch()
+    project = root / "my-project/.workbench/runtime/.venv"
+    project.mkdir(parents=True)
+    (project / "notes").write_text("project")
+    env = root / ".venv"
+    environment_helper("create", root)
+    environment_helper("reuse", root)
+    environment_helper("remove", root)
+    assert not env.exists()
+    assert (project / "notes").read_text() == "project"
+
+    environment_helper("create", root)
+    (env / "personal.txt").write_text("keep")
+    (env / "Scripts/python.exe").write_text("edited")
+    environment_helper("reuse", root)
+    environment_helper("remove", root)
+    assert not (env / "pyvenv.cfg").exists()
+    assert (env / "personal.txt").read_text() == "keep"
+    assert (env / "Scripts/python.exe").read_text() == "edited"
+
+
+def test_never_adopt_or_follow_replaced_environment(tmp_path, environment_helper):
+    import _winapi
+
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "Uninstall.exe").touch()
+    env = root / ".venv"
+    environment_helper("create", root)
+    moved = tmp_path / "other"
+    env.rename(moved)
+    shutil.copytree(moved, env)
+    environment_helper("remove", root)
+    assert (env / "pyvenv.cfg").read_text() == "config"
+    env.rename(tmp_path / "copy")
+    _winapi.CreateJunction(str(moved), str(env))
+    try:
+        environment_helper("remove", root)
+        assert env.is_junction() and (moved / "pyvenv.cfg").read_text() == "config"
+    finally:
+        if env.is_junction():
+            env.rmdir()
+    moved.rename(env)
+    external = tmp_path / "external"
+    (env / "Scripts").rename(external)
+    _winapi.CreateJunction(str(external), str(env / "Scripts"))
+    try:
+        environment_helper("remove", root)
+        assert (external / "python.exe").read_text() == "python"
+        assert (env / "Scripts").is_junction()
+    finally:
+        if (env / "Scripts").is_junction():
+            (env / "Scripts").rmdir()
+
+
+def test_untracked_or_invalid_environment_is_preserved(tmp_path, environment_helper):
+    # Portable builds have no uninstaller, so the launcher must not claim a directory.
+    environment_helper("reuse", tmp_path)
+    assert not (tmp_path / ".venv").exists()
+    (tmp_path / "Uninstall.exe").touch()
+    env = tmp_path / ".venv"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text("other")
+    environment_helper("reuse", tmp_path)
+    environment_helper("remove", tmp_path)
+    assert (env / "pyvenv.cfg").read_text() == "other"
+    env.rename(tmp_path / "existing")
+    environment_helper("create", tmp_path)
+    receipt = env / ".datalab-files-v1"
+    receipt.write_bytes(receipt.read_bytes()[:-8])
+    environment_helper("remove", tmp_path)
+    assert (env / "pyvenv.cfg").read_text() == "config"
+    assert (env / "Scripts/python.exe").read_text() == "python"
+
+
+def test_retry_after_incomplete_download_does_not_claim_user_files(tmp_path, environment_helper):
+    (tmp_path / "Uninstall.exe").touch()
+    env = tmp_path / ".venv"
+    environment_helper("partial", tmp_path)
+    environment_helper("retry", tmp_path)
+    environment_helper("remove", tmp_path)
+    assert not env.exists()
+    environment_helper("partial", tmp_path)
+    (env / "notes").write_text("personal")
+    environment_helper("reuse", tmp_path)
+    environment_helper("remove", tmp_path)
+    assert (env / "notes").read_text() == "personal"
+    assert not (env / "pyvenv.cfg").exists()
 
 
 def manifest():

@@ -1,9 +1,31 @@
-"""Scripted responses only for deterministic tests of the real model protocol and sandbox."""
+"""Deterministic input and scripted responses for model and sandbox tests."""
 
 from inspect import getsource
 
+import numpy as np
+import pandas as pd
+
 from lab.agent import Agent, Settings
 from lab.desktop import Bridge
+
+
+def make_trials(root):
+    data = root / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(42)
+    trials = []
+    for i in range(1, 49):
+        base = rng.normal(570, 52)
+        cue = rng.normal(-32, 24)
+        for cond in ["无提示", "有提示"]:
+            for j in range(1, 101):
+                rt = rng.normal(base + (cue if cond == "有提示" else 0), 85)
+                if rng.random() < 0.025:
+                    rt += rng.exponential(850)
+                trials.append([f"S{i:02}", cond, j, int(rng.random() > 0.065), round(rt, 1)])
+    pd.DataFrame(trials, columns=["subject", "condition", "trial", "correct", "rt_ms"]).to_csv(
+        data / "01_注意力实验.csv", index=False
+    )
 
 
 def scripted_client(root):

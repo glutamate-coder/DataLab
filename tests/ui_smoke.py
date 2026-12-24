@@ -1,14 +1,29 @@
-"""End-to-end smoke test against the real bridge in a disposable demo project."""
+"""End-to-end smoke test against the real bridge in a disposable project."""
 
+import os
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
-from .scenarios import scripted_bridge
+from .scenarios import make_trials, scripted_bridge
 
 
+def open_trials(page, bridge, tmp):
+    root = tmp / "trials"
+    if not root.exists():
+        make_trials(root)
+    button = "Open folder" if page.locator("html").get_attribute("lang") == "en" else "打开已有文件夹"
+    with patch.object(bridge, "_choose", return_value=[str(root)]):
+        page.get_by_role("button", name=button, exact=True).first.click()
+        page.locator("header .env").wait_for()
+    assert bridge._p.root == root
+    return root
+
+
+@patch.dict(os.environ, DATALAB_DISABLE_UPDATE_CHECK="1")
 def main(scenario=None):
     dist = Path("ui/dist").resolve()
     assert dist.is_dir()
@@ -47,13 +62,13 @@ def main(scenario=None):
 
         try:
             page.goto("http://localhost/")
-            page.get_by_text("打开示例项目").wait_for()
+            page.locator(".homeFoot").wait_for()
             if scenario:
                 scenario(page, bridge, Path(tmp), shot)
                 assert not errors, errors
                 return
             shot("home")
-            click("打开示例项目")
+            open_trials(page, bridge, Path(tmp))
             assert page.get_by_text("提示是否缩短了反应时间").count() == 0
             ask = bridge._agent.ask
             release = threading.Event()
@@ -90,7 +105,11 @@ def main(scenario=None):
             assert page.locator(".questionBox textarea").input_value() == "还没写完的问题"
             page.locator(".composer textarea").fill("帮我生成关于正确率的问题")
             page.locator(".composer .send").click()
-            page.get_by_text("正确率在各组间有何差异？", exact=True).wait_for(timeout=18000)
+            # The message appears immediately. Local exploration runs in a separate interpreter.
+            page.locator(".thread .bubble.user").filter(
+                has_text="帮我生成关于正确率的问题"
+            ).wait_for(timeout=2500)
+            page.get_by_text("正确率在各组间有何差异？", exact=True).wait_for(timeout=90000)
             assert page.locator(".questionBox textarea").input_value() == "还没写完的问题"
             assert "帮我生成关于正确率的问题" in page.locator(".assistant .thread").inner_text()
             page.set_viewport_size({"width": 1440, "height": 910})
@@ -103,7 +122,9 @@ def main(scenario=None):
                 .count()
             )
             click("换一批问题")
-            click("提示是否缩短了反应时间")
+            page.locator("main .promptItem").filter(has_text="提示是否缩短了反应时间").first.click(
+                timeout=90000
+            )
             page.locator("main [data-step]").first.wait_for()
             shot("plan")
             page.locator("main").get_by_role("button", name="按被试和条件取均值").click()

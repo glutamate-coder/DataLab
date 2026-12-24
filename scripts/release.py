@@ -58,6 +58,15 @@ PRE_020_ARCHIVES = PRE_DRAFT_ARCHIVES | {
     "8dcb4146a41aa8c5bbcd4cd06e71a272e2dce6b4c96b813665e5c0ee63e47047",
     "ed294f4d14446294f8246100157d9709bded6292684cd910138503be015b41d3",
 }
+# Only verified historical Windows ZIPs through 0.2.5 included lab/examples.py.
+PRE_026_ARCHIVES = PRE_020_ARCHIVES | {
+    "deb42fc0c9cad4b234c41185d6e5337a1137b86417d46d2fe1562fdb2dfd9419",
+    "e43d8ef770d602351e5fab3a8e10adbe264f4efb8dcc303cd1d42db866eef94f",
+    "cf0697ce6c9f560ec81d984fc42eca0087b0380baa69c6fdab685a18a20fa5aa",
+    "1382141d56e0428c2b016e798e683306461c632ca313a52d23178afee9570309",
+    "2834c22f02526557d9f827a4a5ff88aad214b1233bdcf0afd64e18707c51ee3d",
+    "b5da4f3187c1fc5355714f83ce2b07505059c29fa6bb2c3912142cfcc75f357a",
+}
 MODULES = [
     "__init__",
     "adaptive",
@@ -71,7 +80,6 @@ MODULES = [
     "datasets",
     "desktop",
     "drafts",
-    "examples",
     "explore",
     "history",
     "labels",
@@ -253,6 +261,23 @@ def uv_files(cache, offline):
         }
 
 
+def download_budget(root, uv):
+    """Approximate cold-download bytes for the large transfers uv reports on stderr."""
+    tree = subprocess.run(
+        [str(uv), "tree", "--locked", "--offline", "--no-config", "--no-dev",
+         "--python-platform", "windows", "--python-version", "3.12", "--format", "json"],
+        cwd=root, stdout=subprocess.PIPE, check=True, timeout=90,
+    )
+    # Both Windows hosts use CPython 3.12 x64. Count one wheel per runtime package.
+    wheel = re.compile(r"-(?:cp3(?:[7-9]|1[012])|(?:py2\.)?py3)-(?:cp312|abi3|none)-(?:win_amd64|any)\.whl$")
+    total = 0
+    for package in json.loads(tree.stdout)["resolution"].values():
+        sizes = [w["size"] for w in package.get("wheels", []) if wheel.search(w["filename"])]
+        if sizes and max(sizes) >= 1024 ** 2:
+            total += max(sizes)
+    return total
+
+
 def windows_launcher(root, cache, work, offline):
     """The pinned compiler is a build dependency only. Never ship its install tree."""
     if __package__:
@@ -283,11 +308,14 @@ def windows_launcher(root, cache, work, offline):
                 (compiler / Path(member).name).write_bytes(package.read(member))
     source = checked_file(root, "scripts/WindowsLauncher.cs")
     (work / "WindowsLauncher.cs").write_bytes(source.replace(b"\r\n", b"\n"))
+    (work / "download-bytes").write_text(str(download_budget(root, work / "uv.exe")), "ascii")
     icon(work / "DataLab.ico")
     subprocess.run(
         [str(compiler / "csc.exe"), "/nologo", "/noconfig", "/deterministic+", "/optimize+",
          "/target:winexe", "/platform:anycpu", "/codepage:65001", "/win32icon:DataLab.ico",
          "/r:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll",
+         "/r:System.Runtime.Serialization.dll,System.Xml.dll",
+         "/resource:download-bytes,download-bytes",
          "/out:DataLab.exe", "WindowsLauncher.cs"],
         cwd=work, timeout=90, check=True,
     )
@@ -368,6 +396,8 @@ def validate(files, profile=DEFAULT_PROFILE, *, archive_sha=None):
         version = tomllib.loads(files["pyproject.toml"].decode())["project"]["version"]
         if tuple(map(int, version.split("."))) >= (0, 2, 2):
             required.add("DataLab.exe")
+    if archive_sha in PRE_026_ARCHIVES:
+        required.add("lab/examples.py")
     if archive_sha in PRE_020_ARCHIVES:
         required -= {
             "examples/README.md", "lab/inquiry.py", "lab/previews.py",
@@ -489,8 +519,8 @@ def build(root, out, offline=False, profile=DEFAULT_PROFILE):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        files["DataLab.exe"] = windows_launcher(root, root / ".local/release-cache", work, offline)
         (work / "uv.exe").write_bytes(files["tools/uv.exe"])
+        files["DataLab.exe"] = windows_launcher(root, root / ".local/release-cache", work, offline)
         for folder in (root, root / "runtime"):
             subprocess.run(
                 [str(work / "uv.exe"), "lock", "--check", "--offline", "--no-config"],

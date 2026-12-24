@@ -38,9 +38,33 @@ export function useExploration(p, cfg, progress, notify) {
   const root = p?.root
   const key = explorationKey(p, cfg)
   const [saved, set] = useState<Record<string, any>>({})
-  const state = saved[root]?.key === key ? saved[root] : {}
+  const current = saved[root]
+  // Keep a submitted topic cancellable even if inputs or model settings change.
+  // Its suggestions are still shown only when the original inputs match.
+  const state = current?.key === key || (current?.pending && current.onFinish) ? current : {}
   const generation = useRef(0)
-  const explore = async (direction = '', fromAssistant = false) => {
+  const finish = (attempt, result) => {
+    const restored = attempt.previous && result.status !== 'done'
+    const next = restored
+      ? { ...attempt.previous, error: result.error }
+      : {
+          ...attempt,
+          ...result,
+          pending: false,
+          onFinish: undefined,
+          registration: undefined,
+          previous: undefined,
+          fromAssistant: attempt.fromAssistant && (result.status === 'done' || !attempt.onFinish),
+        }
+    set((prev) =>
+      prev[root]?.request !== attempt.request || !prev[root]?.pending
+        ? prev
+        : { ...prev, [root]: next },
+    )
+    attempt.onFinish?.(result)
+    return restored
+  }
+  const explore = async (direction = '', fromAssistant = false, onFinish?: (result) => void) => {
     if (state.pending) return false
     const previous = state.items?.length
       ? {
@@ -50,45 +74,52 @@ export function useExploration(p, cfg, progress, notify) {
         }
       : undefined
     const request = ++generation.current
+    const registration = api('explore', {
+      instance: p.instance,
+      direction: direction.trim(),
+      from_assistant: fromAssistant,
+      previous: (state.items || []).map((item) => item.question),
+    })
     const attempt = {
       key,
       request,
       direction: direction.trim(),
       fromAssistant,
+      registration,
+      onFinish,
       previous,
     }
     set((prev) => ({ ...prev, [root]: { ...attempt, pending: true } }))
     try {
-      const { task_id } = await api('explore', {
-        instance: p.instance,
-        direction: attempt.direction,
-        previous: (state.items || []).map((item) => item.question),
-      })
+      const { task_id } = await registration
       set((prev) =>
-        prev[root]?.request !== request
+        prev[root]?.request !== request || !prev[root]?.pending
           ? prev
           : { ...prev, [root]: { ...attempt, task_id, pending: true } },
       )
       return true
     } catch (e: any) {
-      set((prev) =>
-        prev[root]?.request !== request
-          ? prev
-          : { ...prev, [root]: { ...(previous || attempt), error: e.message } },
-      )
+      finish(attempt, { status: 'failed', error: e.message })
       return false
     }
   }
+  const cancelAssistant = async () => {
+    // The user can press Cancel before the bridge has assigned a task ID.
+    const { task_id } = await state.registration
+    if (await window.pywebview.api.cancel(task_id)) finish(state, { status: 'cancelled' })
+  }
   const matches = (job) => job.exploring && job.root === root && job.task_id === state.task_id
+  const active = state.pending && progress.jobs.find(matches)
   const done = state.pending && progress.finished.find(matches)
   useEffect(() => {
+    if (state.onFinish && active?.cancelling) {
+      finish(state, { status: 'cancelled' })
+      return
+    }
     if (!done) return
     // A failed refresh must keep the previous task id together with its evidence.
-    const restored = state.previous && done.status !== 'done'
-    const result = restored
-      ? { ...state.previous, error: done.error }
-      : { ...state, ...done, previous: undefined, pending: false }
-    set((prev) => (prev[root]?.request !== state.request ? prev : { ...prev, [root]: result }))
+    const restored = finish(state, done)
+    if (state.key !== key) return
     if (done.status === 'done')
       notify(
         done.items.length
@@ -111,8 +142,7 @@ export function useExploration(p, cfg, progress, notify) {
               'Exploration incomplete. Retry in Project overview.',
             ),
       )
-  }, [done])
-  const active = state.pending && progress.jobs.find(matches)
+  }, [done, active?.cancelling])
   return {
     ...state,
     findings: active?.findings?.length ? active.findings : state.findings,
@@ -121,6 +151,7 @@ export function useExploration(p, cfg, progress, notify) {
     exploration: active?.exploration || state.exploration,
     key,
     explore,
+    cancelAssistant,
     hasTask: (job, project = p) => {
       const latest = saved[job.root]
       if (!latest || latest.task_id !== job.task_id) return false
@@ -141,17 +172,101 @@ export function duration(s: number) {
     (secs % 60 ? ' ' + (secs % 60) + t(' 秒', ' s') : '')
   )
 }
+
+export function EnvironmentProgress({ progress, project }) {
+  const rows = progress.preparation_instance === project?.instance && progress.preparations
+  if (!rows?.length) return null
+  const steps = [
+    t('检查环境', 'Checking environment'),
+    t('解析依赖', 'Resolving dependencies'),
+    t('准备安装包', 'Preparing packages'),
+    t('安装与校验', 'Installing and verifying'),
+  ]
+  return (
+    <div className="environmentProgress">
+      {rows.map((row) => {
+        const title = row.extras.length
+          ? t('额外依赖', 'Extra packages') + ' · ' + row.extras.join(', ')
+          : t('项目环境', 'Project environment')
+        const source = row.source === 'mirror'
+          ? t('清华镜像', 'TUNA mirror')
+          : row.source === 'official'
+            ? t('已切换至官方源', 'Switched to PyPI')
+            : ''
+        const detail = row.package
+          ? t('正在下载 ', 'Downloading ') + row.package
+          : steps[row.step - 1]
+        const label = [title, detail, source].filter(Boolean).join(' · ')
+        return (
+          <div key={row.extras.join(',')} className="environmentRow">
+            <div className="row gap-2 min-w-0">
+              <Loader2 className="animate-spin shrink-0" size={15} />
+              <strong className="truncate" title={title}>{title}</strong>
+              <span className="truncate" title={label}>
+                {row.step}/{steps.length} · {detail}
+              </span>
+              {source && <span className="shrink-0">{source}</span>}
+            </div>
+            <span className="environmentTime">
+              <strong>{row.percent}%</strong>
+              {t('已用 ', 'Elapsed ') + duration(row.elapsed)}
+              {' · '}
+              {row.remaining == null
+                ? t('正在重新估算…', 'Re-estimating…')
+                : t('预计还需约 ', 'About ') + duration(row.remaining) + t('', ' left')}
+            </span>
+            <div
+              className="track"
+              role="progressbar"
+              aria-label={label}
+              aria-valuenow={row.percent}
+              aria-valuetext={detail + ' · ' + row.percent + '%'}
+            >
+              <i style={{ width: row.percent + '%' }} />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function installStage(row) {
+  if (row.package) return t('正在下载 ', 'Downloading ') + row.package
+  const [first, ...others] = row.extras
+  if (!first) return t('正在准备项目环境', 'Preparing project environment')
+  const library = first + (others.length ? t(' 等 ' + row.extras.length + ' 个库', ' +' + others.length) : '')
+  if (row.step < 3) return t('准备安装 ', 'Preparing to install ') + library
+  return (row.step === 4 ? t('正在校验 ', 'Verifying ') : t('正在安装 ', 'Installing ')) + library
+}
+
 export function RunProgress({ job }) {
-  const timed = job.elapsed != null
+  const setup = !job.cancelling && job.preparation
+  const stage = setup ? installStage(setup) : systemText(job.stage)
+  const timed = !setup && job.elapsed != null
   const over = timed && job.remaining == null
+  const percent = setup
+    ? setup.percent
+    : timed && !over
+      ? Math.min(99, (job.elapsed / job.estimate) * 100)
+      : undefined
   return (
     <div className="jobProgress">
       <div className="row spread gap-2">
-        <span className="row gap-2">
+        <span className="row gap-2 min-w-0">
           <Loader2 className="animate-spin" size={14} />
-          {systemText(job.stage)}
+          {setup ? <span className="truncate" title={stage}>{stage}</span> : stage}
         </span>
-        {job.planning ? null : timed ? (
+        {setup ? (
+          <small className="shrink-0">
+            {percent}%
+            {setup.remaining != null && (
+              <span className="installEta">
+                {' · ' + t('还需约 ', 'About ') + duration(setup.remaining) + t('', ' left')}
+              </span>
+            )}
+          </small>
+        ) : job.planning ? null : timed ? (
           <span className="eta">
             {over
               ? t('已超出预估，仍在计算', 'Taking longer than expected')
@@ -167,24 +282,14 @@ export function RunProgress({ job }) {
       </div>
       <div
         role="progressbar"
-        aria-label={systemText(job.stage)}
-        aria-valuenow={
-          timed && !over
-            ? Math.min(99, Math.round((job.elapsed / job.estimate) * 100))
-            : undefined
-        }
+        aria-label={stage}
+        aria-valuenow={percent == null ? undefined : Math.round(percent)}
         aria-valuetext={
-          timed ? t('已计算 ', 'Computing for ') + duration(job.elapsed) : systemText(job.stage)
+          setup ? stage + ' · ' + percent + '%' : timed ? t('已计算 ', 'Computing for ') + duration(job.elapsed) : stage
         }
-        className={'track ' + (!timed || over ? 'moving' : '')}
+        className={'track ' + (percent == null ? 'moving' : '')}
       >
-        <i
-          style={
-            timed && !over
-              ? { width: Math.min(99, (job.elapsed / job.estimate) * 100) + '%' }
-              : {}
-          }
-        />
+        <i style={percent == null ? undefined : { width: percent + '%' }} />
       </div>
       {timed && (
         <div className="row spread">
@@ -712,9 +817,9 @@ export function TaskList() {
                 <RunProgress job={j} />
               </article>
             ))}
-            {!!jobs.length && (
+            {jobs.some((job) => job.elapsed != null) && (
               <p className="muted mb-5">
-                {t('预计用时仅含计算。', 'Estimates cover calculation time only.')}
+                {t('计算用时不含环境准备时间。', 'Calculation times exclude environment setup.')}
               </p>
             )}
             {!!done.length && <h3>{t('最近完成的任务', 'Recently finished')}</h3>}

@@ -3,15 +3,14 @@ import json
 import sqlite3
 from contextlib import closing
 
-from lab import examples
 from lab.project import Project
 
-from .scenarios import scripted_client
+from .scenarios import make_trials, scripted_client
 
 
-def project(root, example=False):
-    if example:
-        examples.make(root)
+def project(root, trials=False):
+    if trials:
+        make_trials(root)
     return Project(root, scripted_client(root / ".testing"))
 
 

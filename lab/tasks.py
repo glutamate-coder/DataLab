@@ -13,7 +13,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import dataio, history
+from . import dataio, history, runner
 
 
 class CodeTimer:
@@ -147,6 +147,7 @@ class Job:
         self.qid = self.node.get("qid", "项目概览")
         self.serial = self.node.get("serial")
         self.event = threading.Event()
+        self.thread = None
         self.stage = (
             "推荐分析问题"
             if self.exploring
@@ -213,6 +214,7 @@ class Job:
             qid=self.qid,
             serial=self.serial,
             stage="正在取消" if self.event.is_set() else stage,
+            preparation=None if self.event.is_set() else runner.preparation(self.thread),
             planning=self.planning,
             exploring=self.exploring,
             findings=self.findings if not self.event.is_set() else [],
@@ -245,26 +247,42 @@ class Tasks:
         with self.lock:
             self.requests.pop(ticket, None)
 
-    def start_chat(self, p, key):
+    def start_chat(self, p, key, node_id):
         with self.lock:
             if (
                 not isinstance(key, str)
                 or not key
                 or len(key) > 128
                 or key in self.chats
+                or any(
+                    row["project"] is p
+                    and row["node_id"] == node_id
+                    and not row["cancel"].is_set()
+                    for row in self.chats.values()
+                )
             ):
                 raise ValueError("请求重复，请等待此条追问完成。")
             state = {
                 "project": p,
+                "node_id": node_id,
                 "stage": "正在整理已有证据",
                 "cancel": threading.Event(),
+                "committing": False,
             }
 
             def publish(stage, exploration):
                 with self.lock:
                     state.update(stage=stage, exploration=copy.deepcopy(exploration))
 
-            state["publish"] = publish
+            def begin_commit():
+                # Once persistence starts the UI must wait for the actual result.
+                with self.lock:
+                    if state["cancel"].is_set():
+                        return False
+                    state["committing"] = True
+                    return True
+
+            state.update(publish=publish, begin_commit=begin_commit)
             self.chats[key] = state
             return state
 
@@ -277,7 +295,7 @@ class Tasks:
             row = self.chats.get(key)
             if not row:
                 return {}
-            if cancel:
+            if cancel and not row["committing"]:
                 row["cancel"].set()
             stopped = row["cancel"].is_set()
             return dict(
@@ -302,10 +320,12 @@ class Tasks:
     def submit(self, p, node_id, approved, revision=None):
         return self._start(p, lambda: p.reserve(node_id, approved, revision))
 
-    def explore(self, p, direction="", previous=()):
+    def explore(self, p, direction="", previous=(), *, from_assistant=False):
         if not p.info["selected"]:
             raise ValueError("请先选择参与分析的数据文件")
-        return self._start(p, direction=direction.strip(), previous=previous)
+        return self._start(
+            p, direction=direction.strip(), previous=previous, from_assistant=from_assistant
+        )
 
     def design(self, p, args, *, sample_preview=None):
         p.agent.require_enabled()
@@ -380,17 +400,24 @@ class Tasks:
         return self._start(p, reserve, sample_preview=sample_preview)
 
     def _start(
-        self, p, reserve=None, *, direction="", previous=(), sample_preview=None
+        self, p, reserve=None, *, direction="", previous=(), sample_preview=None, from_assistant=False
     ):
         # Each thread owns its own reader cache, model config, runtime selector and cancellation token.
         with p.lock:
             worker = request_worker(p)
             job = Job(p, reserve() if reserve else None)
+            job.from_assistant = from_assistant
             n = job.node
             if job.exploring:
+                worker.agent.cancel = job.event
                 basis = exploration_basis(p)
                 worker.info = input_snapshot(p)
         with self.lock:
+            if from_assistant and any(
+                active.project is p and active.from_assistant and not active.event.is_set()
+                for active in self.active.values()
+            ):
+                raise ValueError("请求重复，请等待此条追问完成。")
             self.finished = [
                 item
                 for item in self.finished
@@ -433,6 +460,7 @@ class Tasks:
                         publish,
                         details["digests"],
                         progress,
+                        defer_record=True,
                     )
                     n["status"] = "done"
                 elif job.planning:
@@ -465,6 +493,8 @@ class Tasks:
                         if job.exploring and job.event.is_set():
                             n["status"] = "cancelled"
                             details.clear()
+                        elif job.exploring and n["status"] == "done" and details.get("exploration"):
+                            p.temporary.add(details["exploration"])
                         self.finished.append(
                             dict(
                                 id=job.id,
@@ -484,9 +514,9 @@ class Tasks:
                         )
                         self.finished = self.finished[-100:]
 
-        thread = threading.Thread(target=work, name="analysis-" + job.id, daemon=True)
+        job.thread = threading.Thread(target=work, name="analysis-" + job.id, daemon=True)
         try:
-            thread.start()
+            job.thread.start()
         except RuntimeError:
             with self.lock:
                 self.active.pop(job.task_id, None)
@@ -506,7 +536,8 @@ class Tasks:
                     selected = matches
             if node_id is None:
                 for row in self.chats.values():
-                    row["cancel"].set()
+                    if not row["committing"]:
+                        row["cancel"].set()
                 selected = list(self.active.values())
             for job in selected:
                 job.event.set()
