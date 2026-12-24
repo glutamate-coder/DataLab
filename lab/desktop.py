@@ -33,7 +33,7 @@ from . import (
 from . import contracts, drafts, sharing
 from .sandbox import Cancelled
 from . import dataio as io
-from .agent import PING, Agent, Settings
+from .agent import NOTICE_REVISION, PING, Agent, Settings
 from .comparison import compare_paths, comparison_context
 from .project import Project, now
 from .redraw import LayoutRepairs, redraw
@@ -771,8 +771,36 @@ class Bridge:
         raise ValueError("未知操作")
 
 
+class DesktopBridge(Bridge):
+    """Gate the WebView before exposing projects, credentials or network actions."""
+
+    def _needs_notice(self):
+        return self._cfg.v.get("notice_revision") != NOTICE_REVISION
+
+    def _dispatch(self, action, a):
+        if self._needs_notice():
+            if action == "startup":
+                return {"notice": NOTICE_REVISION, "language": self._cfg.v["language"]}
+            if action == "acceptNotice":
+                self._cfg.accept_notice(a.get("revision"), a.get("confirmed"), a.get("language"))
+                if self._window:
+                    self._window.set_title(_window_title(self._cfg))
+                return True
+            if action == "exitBeforeUse":
+                self._window.destroy()
+                return True
+            raise ValueError("请阅读并确认当前版本的使用须知。")
+        if action == "startup":
+            return {"settings": self._cfg.public()}
+        return super()._dispatch(action, a)
+
+    def _request_close(self):
+        # No drafts or jobs exist before the workbench is available.
+        return self._needs_notice() or self._closing.request()
+
+
 def main(on_ready=None):
-    bridge = Bridge()
+    bridge = DesktopBridge()
     page = Path(__file__).resolve().parents[1] / "ui/dist/index.html"
     if not page.exists():
         raise RuntimeError("请先构建前端")
@@ -788,7 +816,7 @@ def main(on_ready=None):
     bridge._window = window
 
     bridge._closing = drafts.CloseGuard(window, bridge._tasks, bridge._cfg)
-    window.events.closing += bridge._closing.request
+    window.events.closing += bridge._request_close
     if on_ready is not None:
         window.events.loaded += on_ready
     webview.start(gui="edgechromium", private_mode=True)

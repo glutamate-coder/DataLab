@@ -1,4 +1,4 @@
-# DataLab 0.2.6 Windows 免费版构建与验收
+# DataLab 0.2.7 Windows 免费版构建与验收
 
 DataLab 桌面版采用 MIT 许可证，用户自带模型服务和所需的 API 密钥。第三方模型服务可能收费。先构建并验证 Windows ZIP，再从同一份双示例 ZIP [生成安装器](windows-installer.md)。两种产物均未签名。脚本不会上传产物、发布版本或修改开发项目的模型设置。用户说明在 [windows-quickstart.md](windows-quickstart.md)，也包含在包内的 `Readme.txt`。
 
@@ -37,8 +37,8 @@ DataLab 桌面版采用 MIT 许可证，用户自带模型服务和所需的 API
 
 ### 安装目录和版本兼容
 
-- 桌面程序与 UI 同为 0.2.6。构建前核对 `pyproject.toml`、`uv.lock`、`ui/package.json` 和 `ui/package-lock.json` 的项目版本。启动器在清单校验成功后显示桌面版本。
-- 公开候选包解压到 `DataLab-0.2.6-cc0`，内部版解压到 `DataLab-0.2.6-all`。各版本使用独立的安装目录和桌面 `.venv`。使用同一个上级文件夹时，仍须确认同名目录不存在。
+- 桌面程序与 UI 同为 0.2.7。构建前核对 `pyproject.toml`、`uv.lock`、`ui/package.json` 和 `ui/package-lock.json` 的项目版本。启动器在清单校验成功后显示桌面版本。
+- 公开候选包解压到 `DataLab-0.2.7-cc0`，内部版解压到 `DataLab-0.2.7-all`。各版本使用独立的安装目录和桌面 `.venv`。使用同一个上级文件夹时，仍须确认同名目录不存在。
 - `runtime/` 中的 `datalab-analysis` 单独管理版本。本轮沿用 0.1.0 的计算依赖和原锁文件，避免因桌面补丁改变项目记录的计算环境摘要。以后确实变更计算依赖时，须单独验证历史分析复算。
 - 默认 uv 下载缓存可复用，应用安装和项目环境均复制依赖，避免就地修改缓存内容。不要删除仍有版本在用的托管 Python。用户偏好、示例副本、同一项目的 `.workbench` 及凭据可能被多个版本共用。更新或回退时先退出全部版本并备份项目、设置和示例，避免同时编辑同一项目。
 

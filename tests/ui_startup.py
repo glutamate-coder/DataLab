@@ -1,12 +1,65 @@
 """Exercise first-run guidance and WebView2's delayed bridge initialization."""
 
 import tomllib
+from threading import Event
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from lab.agent import Settings
 
-from .ui_smoke import main
+from .ui_smoke import accept_notice, main
+
+
+def check_notice(page, bridge, tmp, shot):
+    root = tmp / "notice"
+    settings = Settings(root)
+    settings.finish_onboarding()  # An existing user upgrading from an earlier release.
+    bridge._cfg = bridge._agent.cfg = settings
+    page.reload()
+    notice = page.get_by_role("region", name="使用须知与风险提示")
+    notice.wait_for()
+    checkbox = notice.get_by_role("checkbox")
+    proceed = notice.get_by_role("button", name="同意并继续")
+    assert not checkbox.is_checked() and proceed.is_disabled()
+    assert not page.locator(".home, header, .caseList").count()
+    for filename in ("README.md", "docs/windows-quickstart.md"):
+        guide = Path(filename).read_text(encoding="utf8").replace("**", "").replace("　", "")
+        for line in notice.locator(".noticeBody > *").all_text_contents():
+            assert line in guide, line
+    shot("usage-notice-zh")
+    page.keyboard.press("Escape")
+    notice.wait_for()
+    checkbox.check()
+    page.get_by_role("button", name="Switch to English").click()
+    page.set_viewport_size({"width": 819, "height": 544})
+    assert page.get_by_role("button", name="Agree and continue").is_disabled()
+    assert page.locator(".noticeTerms").inner_text().startswith("Disclaimer")
+    assert page.locator(".noticeActions").bounding_box()["y"] < 510
+    shot("usage-notice-small-en")
+    page.get_by_role("button", name="切换为中文").click()
+    with patch.object(bridge, "_window") as window:
+        closed = Event()
+        window.destroy.side_effect = closed.set
+        notice.get_by_role("button", name="退出软件").click()
+        page.wait_for_function("document.querySelector('.usageNotice input').disabled")
+        assert closed.wait(2)
+        window.destroy.assert_called_once()
+    assert not Settings(root).v["notice_revision"]
+    page.reload()
+    checkbox.check()
+    with patch("lab.agent.save", side_effect=OSError("read-only")):
+        proceed.click()
+        notice.get_by_role("alert").wait_for()
+        assert not settings.v["notice_revision"] and not page.locator(".home").count()
+    proceed.click()
+    page.locator(".homeFoot").wait_for()
+    bridge._cfg = bridge._agent.cfg = Settings(root)
+    page.reload()
+    page.locator(".homeFoot").wait_for()
+    assert not page.locator(".usageNotice").count()
+    assert bridge._cfg.v["onboarding_seen"]
+    page.set_viewport_size({"width": 1440, "height": 910})
+    print("Notice, upgrade, exit, persistence, write failure and retry passed")
 
 
 def check_about(page, bridge, tmp, shot):
@@ -27,6 +80,7 @@ def check_about(page, bridge, tmp, shot):
 
     with patch.object(bridge, "_dispatch", dispatch):
         page.reload()
+        accept_notice(page)
         page.locator(".homeFoot").wait_for()
         page.locator("header .updateDot").wait_for(timeout=4000)
         assert not page.get_by_role("dialog").count()
@@ -118,6 +172,7 @@ def first_run(page, bridge, tmp, shot):
         root.mkdir()
         bridge._cfg = bridge._agent.cfg = Settings(root)
         page.reload()
+        accept_notice(page)
         button(choice).click()
         button(start).click()
         page.locator("main .flowStep").last.wait_for()
@@ -152,6 +207,7 @@ def scenario(page, bridge, tmp, shot):
     assert not bridge.call("open", {"demo": True})["ok"]
     assert all(path.is_dir() and not list(path.iterdir()) for path in old)
     shot("home-real-examples")
+    check_notice(page, bridge, tmp, shot)
     check_about(page, bridge, tmp, shot)
     first_run(page, bridge, tmp, shot)
     html = Path("ui/dist/index.html").read_text(encoding="utf8")

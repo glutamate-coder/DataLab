@@ -11,6 +11,13 @@ from playwright.sync_api import sync_playwright
 from .scenarios import make_trials, scripted_bridge
 
 
+def accept_notice(page):
+    notice = page.locator(".usageNotice")
+    notice.get_by_role("checkbox").check()
+    notice.get_by_role("button", name="同意并继续").click()
+    notice.wait_for(state="hidden")
+
+
 def open_trials(page, bridge, tmp):
     root = tmp / "trials"
     if not root.exists():
@@ -28,7 +35,7 @@ def main(scenario=None):
     dist = Path("ui/dist").resolve()
     assert dist.is_dir()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
-        bridge = scripted_bridge(Path(tmp))
+        bridge = scripted_bridge(Path(tmp), desktop=True)
         bridge._choose = lambda mode, **kw: [str(Path(tmp) / kw["save_filename"])]
         browser = pw.chromium.launch(channel="msedge", headless=True)
         page = browser.new_page(viewport=dict(width=1440, height=910))
@@ -62,6 +69,7 @@ def main(scenario=None):
 
         try:
             page.goto("http://localhost/")
+            accept_notice(page)
             page.locator(".homeFoot").wait_for()
             if scenario:
                 scenario(page, bridge, Path(tmp), shot)

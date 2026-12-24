@@ -201,6 +201,8 @@ class ProjectContext(BaseModel):
 
 
 _SETTINGS_LOCK = threading.RLock()
+# Change this only when the notice itself needs renewed consent.
+NOTICE_REVISION = "1"
 _SCOPES = ("summary", "sample", "full")
 _FIELDS = (
     "url",
@@ -211,6 +213,7 @@ _FIELDS = (
     "enabled",
     "recent",
     "language",
+    "notice_revision",
     "onboarding_seen",
     "system_prompts",
 )
@@ -303,6 +306,7 @@ class Settings:
             "enabled": False,
             "recent": [],
             "language": "zh",
+            "notice_revision": "",
             "onboarding_seen": False,
             "system_prompts": _system_prompts({}),
         }
@@ -478,6 +482,17 @@ class Settings:
             self.v["language"] = language
             return self.public(check_credentials=False)
 
+    def accept_notice(self, revision, confirmed, language):
+        if revision != NOTICE_REVISION or confirmed is not True:
+            raise ValueError("请阅读并确认当前版本的使用须知。")
+        fields = {"notice_revision": NOTICE_REVISION, "language": _language(language)}
+        with _SETTINGS_LOCK:
+            try:
+                save(self.path, {**self._stored_preferences(), **fields})
+            except (OSError, ValueError):
+                raise ValueError("无法保存确认记录。请检查设置目录的写入权限后重试。") from None
+            self.v.update(fields)
+
     def finish_onboarding(self):
         """Remember dismissal for this Windows user, independent of any project."""
         with _SETTINGS_LOCK:
@@ -518,6 +533,7 @@ class Settings:
             "document_images": docs and args.get("document_images", False),
             "recent": list(self.v["recent"]),
             "language": language,
+            "notice_revision": self.v["notice_revision"],
             "onboarding_seen": self.v["onboarding_seen"],
             "system_prompts": _system_prompts(
                 args.get("system_prompts", self.v["system_prompts"])

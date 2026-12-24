@@ -7,7 +7,7 @@
 先从可信发布渠道取得 ZIP 文件与对应的 SHA-256。请在解压或运行代码之前使用 PowerShell 校验整个文件，比较全部 64 位十六进制字符。文件名中的版本号请按实际下载版本填写。
 
 ```powershell
-$zip = '.\DataLab-0.2.6-source.zip'
+$zip = '.\DataLab-0.2.7-source.zip'
 $expected = Read-Host '输入可信渠道公布的 SHA-256'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ($expected -notmatch '^[0-9A-Fa-f]{64}$' -or $actual -ne $expected) {

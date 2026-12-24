@@ -18,7 +18,7 @@ def main():
         with MonkeyPatch.context() as patch:
             patch.setenv("DATALAB_DISABLE_UPDATE_CHECK", "1")
             use_installed_runtime(patch, root)
-            bridge = scripted_bridge(Path(tmp))
+            bridge = scripted_bridge(Path(tmp), desktop=True)
             bridge._choose = lambda mode, **kw: [str(root)]
             exercise(bridge)
 
@@ -58,6 +58,9 @@ def exercise(api):
 
     def test():
         try:
+            wait("!!document.querySelector('.usageNotice .primary:disabled')")
+            w.evaluate_js("document.querySelector('.usageNotice input').click()")
+            click("同意并继续")
             click("EN", ".languageToggle")
             wait(
                 "document.documentElement.lang==='en' && document.body.innerText.includes('Open folder')"

@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 from . import scenarios
 from .test_selection import fixture
 from .test_workflow import calculate, select
+from .ui_smoke import accept_notice
 
 
 @patch.dict(os.environ, DATALAB_DISABLE_UPDATE_CHECK="1")
@@ -17,7 +18,7 @@ def main():
     dist = Path("ui/dist").resolve()
     assert dist.is_dir()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
-        bridge = scenarios.scripted_bridge(Path(tmp))
+        bridge = scenarios.scripted_bridge(Path(tmp), desktop=True)
         root = Path(tmp) / "trials"
         root.mkdir()
         fixture(root)
@@ -48,6 +49,7 @@ def main():
         page.route("http://localhost/**", serve)
 
         page.goto("http://localhost/")
+        accept_notice(page)
         page.get_by_role("button", name="打开已有文件夹", exact=True).click()
         page.locator(".historyTree").get_by_role("button", name="正确", exact=True).click(
             timeout=6000

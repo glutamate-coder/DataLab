@@ -84,7 +84,7 @@ REQUIRED = frozenset(
             "ui/src",
             """
         About analysis common DataPreview Drafts Exploration GettingStarted HistoryActions HistoryTree InputReview jobs LayoutStatus main PathCompare
-        PathView PlanEditor ProjectFacts SaveDataset Showcase workspace
+        PathView PlanEditor ProjectFacts SaveDataset Showcase UsageNotice workspace
     """,
             ".tsx",
         ),

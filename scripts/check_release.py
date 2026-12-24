@@ -60,6 +60,12 @@ def native_check(count):
                 cases = settings.public().get("available_cases", [])
                 if len(cases) != count:
                     raise RuntimeError(f"示例目录与清单不匹配 {cases} 预期 {count} 个示例")
+                wait("!!document.querySelector('.usageNotice .primary:disabled')")
+                wait("!document.querySelector('.caseList')")
+                window.evaluate_js("document.querySelector('.usageNotice input').click()")
+                wait("!!document.querySelector('.usageNotice .primary:enabled')")
+                window.evaluate_js("document.querySelector('.usageNotice .primary').click()")
+                print("OK first-use notice", flush=True)
                 wait(f"document.querySelectorAll('.caseList button').length==={count}")
                 window.evaluate_js("document.querySelector('.caseList button').click()")
                 wait("!!document.querySelector('main .flowStep')")

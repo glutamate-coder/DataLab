@@ -3,19 +3,32 @@
 <p align="center"><strong>看懂 AI 怎么分析数据，回到任意一步，换个思路继续。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-Setup-Windows.exe"><strong>下载 Windows 安装版</strong></a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-preview-cc0-win-x64-arm64-a6b19dcc9250.zip">免安装 ZIP</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.7/DataLab-0.2.7-Setup-Windows.exe"><strong>下载 Windows 安装版</strong></a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.7/DataLab-0.2.7-preview-cc0-win-x64-arm64-f2ebf33cd273.zip">免安装 ZIP</a>&emsp;
   <a href="#快速上手">快速上手</a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/tag/v0.2.6">v0.2.6 预览版</a>&emsp;
-  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/DataLab-0.2.6-source.zip">源码包</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/tag/v0.2.7">v0.2.7 预览版</a>&emsp;
+  <a href="https://github.com/glutamate-coder/DataLab/releases/download/v0.2.7/DataLab-0.2.7-source.zip">源码包</a>&emsp;
   <a href="LICENSE">MIT</a>
 </p>
 
-**0.2.6 更新**　右侧对话支持取消并恢复原文，运行框直接显示装库进度。在「设置 → 关于」可以查看当前版本，联网后自动检查更新。
+**0.2.7 更新**　首次进入工作台前，请阅读并确认[使用须知与风险提示](#使用须知与风险提示)。页面支持中文和英文，确认记录保存在本机。
 
 **DataLab 是一款用于探索性数据分析的开源 Windows 桌面应用。** 打开本地文件夹，勾选数据，用自己的话提问。AI 会给出一份可以逐步检查和修改的分析方案。你确认后，AI 编写 Python 脚本，DataLab 在本机运行，并把图表、数据和解释放回对应的步骤。
 
 你可以用 Excel、CSV、JSON 或 Parquet 文件分析业务记录，读取 SPSS 或 Stata 格式的问卷数据，也可以从 MATLAB 或 HDF5 文件中选取实验信号。[查看支持的数据格式和使用限制](docs/guide.md#项目与复现)
+
+## 使用须知与风险提示
+
+DataLab 是一款开源的 AI 驱动的探索性数据分析工具，目前处于预览阶段。
+
+- **本机运行**　本软件可能在您的计算机上执行 AI 生成的 Python 脚本。尽管软件已采取相应的安全防护措施，仍无法完全排除程序错误、运行异常、数据丢失或其他风险。
+- **备份数据**　使用前，请备份重要数据，建议使用原始数据的副本进行分析。
+- **核实结果**　AI 生成的代码、图表及分析结论可能存在错误，请您自行核实。
+- **第三方服务**　启用第三方模型服务后，部分分析相关信息可能会发送至您所配置的服务商，请谨慎处理敏感及保密数据。
+
+> **免责声明**　本软件按现状提供，在适用法律允许的范围内，开发者不对因使用本软件而产生的损失承担责任。法律规定不得免除的责任除外。
+
+从 0.2.7 起，首次进入工作台前，请阅读上述提示，勾选「我已阅读并理解上述风险提示。」并点击「同意并继续」。如不同意，请点击「退出软件」。从旧版升级的用户也需确认一次。确认记录保存在当前 Windows 用户的本机设置中，同一版声明无需重复确认。
 
 ## 为什么要保留分析过程
 
@@ -66,6 +79,6 @@
 
 ---
 
-Windows x64 和 Windows 11 ARM64 共用同一个安装包。ARM64 通过系统的 x64 仿真运行，尚未在 ARM64 设备上实测。不支持 32 位 Windows。首次启动联网准备 Python 和依赖，缺少 WebView2 时自动补装。预览版未签名，请用同一版本的 SHA-256 清单核对下载文件。上方下载链接对应 [0.2.6 校验清单](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.6/SHA256SUMS.txt)。使用远程模型时，问题、字段和统计摘要等会发送给服务商，可能产生费用。
+Windows x64 和 Windows 11 ARM64 共用同一个安装包。ARM64 通过系统的 x64 仿真运行，尚未在 ARM64 设备上实测。不支持 32 位 Windows。首次启动联网准备 Python 和依赖，缺少 WebView2 时自动补装。预览版未签名，请用同一版本的 SHA-256 清单核对下载文件。上方下载链接对应 [0.2.7 校验清单](https://github.com/glutamate-coder/DataLab/releases/download/v0.2.7/SHA256SUMS.txt)。使用远程模型时，问题、字段和统计摘要等会发送给服务商，可能产生费用。
 
 [安装与启动](docs/windows-quickstart.md)　　[使用指南](docs/guide.md)　　[两个入门示例](examples/README.md)　　[隐私与模型费用](docs/privacy.md)　　[参与开发](CONTRIBUTING.md)

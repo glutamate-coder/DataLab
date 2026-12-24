@@ -45,6 +45,7 @@ import { RedrawDialog } from './analysis'
 import { PathView } from './PathView'
 import { TaskList, PreparingPlan, useExploration, useAIJobs, EnvironmentProgress } from './jobs'
 import { ExampleList, CaseRecord } from './Showcase'
+import { UsageNotice } from './UsageNotice'
 import { GettingStarted } from './GettingStarted'
 import 'katex/dist/katex.min.css'
 import './style.css'
@@ -747,8 +748,82 @@ function usePanels() {
   return { left, right, show, drag }
 }
 
-function App() {
-  const [cfg, setCfg] = useState<any>(),
+function Startup() {
+  const [startup, setStartup] = useState<any>()
+  const [connection, reconnect] = useState(0)
+  const [bootError, setBootError] = useState('')
+  useEffect(() => {
+    let active = true
+    let loading = false
+    setBootError('')
+    const timeout = window.setTimeout(() => {
+      if (active)
+        setBootError(
+          t(
+            '桌面工作台尚未就绪。请稍候，或重新连接。',
+            'The desktop app is not ready. Wait a moment or reconnect.',
+          ),
+        )
+    }, 15000)
+    async function boot() {
+      // WebView2 publishes an empty api object before binding the Python methods.
+      if (loading || typeof window.pywebview?.api?.call !== 'function') return
+      loading = true
+      try {
+        const response = await api('startup')
+        if (active) setStartup(response)
+      } catch (e: any) {
+        if (active)
+          setBootError(e.message || t('未能读取本地设置。', 'Could not read local settings.'))
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }
+    window.addEventListener('pywebviewready', boot)
+    void boot()
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+      window.removeEventListener('pywebviewready', boot)
+    }
+  }, [connection])
+  if (startup?.notice)
+    return (
+      <UsageNotice
+        revision={startup.notice}
+        language={startup.language}
+        onAccept={() => {
+          setStartup(undefined)
+          reconnect((v) => v + 1)
+        }}
+      >
+        <Brand />
+      </UsageNotice>
+    )
+  if (startup?.settings) return <App initial={startup.settings} />
+  return (
+    <div className="shell">
+      <div className="center" role="status">
+        {bootError ? (
+          <div className="text-center max-w-md p-5">
+            <p className="mb-4">{systemText(bootError)}</p>
+            <button className="outline" onClick={() => reconnect((v) => v + 1)}>
+              {t('重新连接工作台', 'Reconnect')}
+            </button>
+          </div>
+        ) : (
+          <>
+            <Loader2 className="animate-spin" />
+            {t('正在连接桌面工作台…', 'Connecting to the desktop app…')}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function App({ initial }) {
+  const [cfg, setCfg] = useState(initial),
     [p, setP] = useState<any>(null),
     [view, setView] = useState('start'),
     [modal, setModal] = useState('')
@@ -760,7 +835,7 @@ function App() {
     [toast, setToast] = useState(''),
     [error, setError] = useState('')
   const [switching, setSwitching] = useState(false)
-  const [guideOpen, setGuideOpen] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(initial.onboarding_seen === false)
   const updates = useUpdates(!!cfg)
   setLanguage(cfg?.language)
   const switchLanguage = async () => {
@@ -822,46 +897,6 @@ function App() {
       setBusy('')
     }
   }
-  const [connection, reconnect] = useState(0)
-  const [bootError, setBootError] = useState('')
-  useEffect(() => {
-    let active = true
-    let loading = false
-    setBootError('')
-    const timeout = window.setTimeout(() => {
-      if (active)
-        setBootError(
-          t(
-            '桌面工作台尚未就绪。请稍候，或重新连接。',
-            'The desktop app is not ready. Wait a moment or reconnect.',
-          ),
-        )
-    }, 15000)
-    async function boot() {
-      // WebView2 publishes an empty api object before binding the Python methods.
-      if (loading || typeof window.pywebview?.api?.call !== 'function') return
-      loading = true
-      try {
-        const settings = await api('settings')
-        if (active) {
-          setCfg(settings)
-          setGuideOpen(settings.onboarding_seen === false)
-        }
-      } catch (e: any) {
-        if (active)
-          setBootError(e.message || t('未能读取本地设置。', 'Could not read local settings.'))
-      } finally {
-        window.clearTimeout(timeout)
-      }
-    }
-    window.addEventListener('pywebviewready', boot)
-    void boot()
-    return () => {
-      active = false
-      window.clearTimeout(timeout)
-      window.removeEventListener('pywebviewready', boot)
-    }
-  }, [connection])
   useEffect(() => {
     if (!cfg) return
     let active = true
@@ -1259,23 +1294,7 @@ function App() {
             </button>
           )}
         </header>
-        {!cfg ? (
-          <div className="center" role="status">
-            {bootError ? (
-              <div className="text-center max-w-md p-5">
-                <p className="mb-4">{systemText(bootError)}</p>
-                <button className="outline" onClick={() => reconnect((v) => v + 1)}>
-                  {t('重新连接工作台', 'Reconnect')}
-                </button>
-              </div>
-            ) : (
-              <>
-                <Loader2 className="animate-spin" />
-                {t('正在连接桌面工作台…', 'Connecting to the desktop app…')}
-              </>
-            )}
-          </div>
-        ) : !p ? (
+        {!p ? (
           <Home />
         ) : (
           <>
@@ -1393,4 +1412,4 @@ function App() {
     </AppCtx.Provider>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<Startup />)

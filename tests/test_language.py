@@ -32,6 +32,61 @@ def no_provider(monkeypatch):
     monkeypatch.delenv("DATALAB_DISABLE_UPDATE_CHECK", raising=False)
 
 
+def test_first_use_requires_explicit_current_notice_before_desktop_access(tmp_path, monkeypatch):
+    from lab.desktop import DesktopBridge
+
+    cfg = Settings(tmp_path)
+    bridge = DesktopBridge(cfg)
+    info = bridge.call("startup")["data"]
+    assert info == {"notice": agent.NOTICE_REVISION, "language": "zh"}
+    assert bridge._request_close() is True
+    for action in ("open", "settings", "saveSettings", "checkUpdates", "modelWindow", "chat"):
+        assert not bridge.call(action, {"notice_revision": agent.NOTICE_REVISION})["ok"]
+    confirm = dict(revision=info["notice"], confirmed=True, language="en")
+    assert not bridge.call("acceptNotice")["ok"]
+    for invalid in (dict(confirmed=1), dict(confirmed=False), dict(revision="old")):
+        assert not bridge.call("acceptNotice", {**confirm, **invalid})["ok"]
+    assert not cfg.path.exists()
+
+    def read_only(*_):
+        raise PermissionError()
+
+    with monkeypatch.context() as m:
+        m.setattr(agent, "save", read_only)
+        assert not bridge.call("acceptNotice", confirm)["ok"]
+        assert bridge.call("startup")["data"] == info
+    assert bridge.call("acceptNotice", confirm)["ok"]
+    assert json.loads(cfg.path.read_text("utf8")) == {
+        "notice_revision": agent.NOTICE_REVISION, "language": "en"
+    }
+    assert not cfg.v["onboarding_seen"]
+    assert not bridge.call("exitBeforeUse")["ok"]
+    monkeypatch.setattr(agent, "_credential", lambda target: None)
+    cfg.change(dict(url="https://example.test/v1", notice_revision="bad"))
+    cfg.set_language("zh")
+    cfg.finish_onboarding()
+    reopened = DesktopBridge(Settings(tmp_path))
+    assert reopened.call("startup")["data"]["settings"]["language"] == "zh"
+    assert DesktopBridge(Settings(tmp_path / "other")).call("startup")["data"] == info
+
+
+def test_existing_settings_are_not_consent_to_a_new_notice(tmp_path):
+    from lab.desktop import DesktopBridge
+
+    existing = {"language": "en", "onboarding_seen": True, "recent": ["previous project"]}
+    for previous in ({}, {"notice_revision": "old"}, {"notice_revision": True}):
+        (tmp_path / "settings.json").write_text(json.dumps({**existing, **previous}), "utf8")
+        bridge = DesktopBridge(Settings(tmp_path))
+        info = bridge.call("startup")["data"]
+        assert info == {"notice": agent.NOTICE_REVISION, "language": "en"}
+        assert bridge.call("acceptNotice", {
+            "revision": info["notice"], "confirmed": True, "language": "en",
+        })["ok"]
+        assert json.loads(bridge._cfg.path.read_text("utf8")) == {
+            **existing, "notice_revision": agent.NOTICE_REVISION,
+        }
+
+
 def test_about_is_local_and_release_link_is_fixed(tmp_path, monkeypatch):
     from lab.desktop import Bridge
 

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from lab.agent import Agent, Settings
-from lab.desktop import Bridge
+from lab.desktop import Bridge, DesktopBridge
 
 
 def make_trials(root):
@@ -35,9 +35,9 @@ def scripted_client(root):
     return agent
 
 
-def scripted_bridge(root):
+def scripted_bridge(root, *, desktop=False):
     agent = scripted_client(root)
-    bridge = Bridge(agent.cfg)
+    bridge = DesktopBridge(agent.cfg) if desktop else Bridge(agent.cfg)
     bridge._agent = agent
     return bridge
 
