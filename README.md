@@ -10,7 +10,9 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-**DataLab 是一款用于探索性数据分析的开源 Windows 桌面应用。** 打开本地的 Excel 或 CSV 文件，用自己的话提问，AI 会给出一份可以逐步检查和修改的分析方案。你确认后，AI 编写 Python 脚本，DataLab 在本机运行，并把图表、数据和解释放回对应的步骤。
+**DataLab 是一款用于探索性数据分析的开源 Windows 桌面应用。** 打开本地文件夹，勾选数据，用自己的话提问。AI 会给出一份可以逐步检查和修改的分析方案。你确认后，AI 编写 Python 脚本，DataLab 在本机运行，并把图表、数据和解释放回对应的步骤。
+
+你可以用 Excel、CSV、JSON 或 Parquet 文件分析业务记录，读取 SPSS 或 Stata 格式的问卷数据，也可以从 MATLAB 或 HDF5 文件中选取实验信号。[查看支持的数据格式和使用限制](docs/guide.md#项目与复现)
 
 ## 为什么要保留分析过程
 
