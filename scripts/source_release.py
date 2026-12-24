@@ -49,6 +49,7 @@ REQUIRED = frozenset(
         "lab/probe_worker.txt",
         "scripts/start-release.cmd",
         "scripts/installer.nsi",
+        "scripts/WindowsLauncher.cs",
         "examples/README.md",
         *EXAMPLES,
         *DEMOS,

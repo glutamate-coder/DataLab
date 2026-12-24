@@ -1,4 +1,4 @@
-"""Build and independently verify a local Windows preview. Python 3.12 standard library only."""
+"""Build a Windows preview or verify it independently using Python 3.12's standard library."""
 
 from __future__ import annotations
 
@@ -28,6 +28,11 @@ UV_URL = (
 )
 UV_WHEEL_SHA = "ffdfed09a23e67ef6facf1d4db978a3cd73a886674644131a11a933fd746904a"
 UV_EXE_SHA = "268cd62b99395eb53825795518e067e4b27ec4b445175df343824689f307c807"
+ROSLYN_URL = (
+    "https://api.nuget.org/v3-flatcontainer/microsoft.net.compilers.toolset/"
+    "4.14.0/microsoft.net.compilers.toolset.4.14.0.nupkg"
+)
+ROSLYN_SHA = "941a9cf3ea618d88d01a3dd6b1a45a06bcf07716a9f81ce4031caa3edd24a845"
 # These exact four bundles contain public data, recorded scripts and intermediate tables.
 # Never substitute the current user's project directory or blindly collect examples/*.zip.
 CASES = {
@@ -248,6 +253,47 @@ def uv_files(cache, offline):
         }
 
 
+def windows_launcher(root, cache, work, offline):
+    """The pinned compiler is a build dependency only. Never ship its install tree."""
+    if __package__:
+        from .installer import icon
+    else:
+        from installer import icon
+
+    filename = ROSLYN_URL.rsplit("/", 1)[-1]
+    path = cache / filename
+    if path.exists():
+        data = checked_file(cache, filename)
+    else:
+        if offline:
+            raise ValueError("缺少 Roslyn 4.14.0 构建缓存")
+        with urllib.request.urlopen(ROSLYN_URL, timeout=120) as response:
+            data = response.read(32_000_000)
+    if digest(data) != ROSLYN_SHA:
+        raise ValueError("Roslyn 编译器校验失败")
+    if not path.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(data)
+    compiler = work / "roslyn"
+    compiler.mkdir()
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        for member in package.namelist():
+            if re.fullmatch(r"tasks/net472/[\w.]+", member):
+                (compiler / Path(member).name).write_bytes(package.read(member))
+    source = checked_file(root, "scripts/WindowsLauncher.cs")
+    (work / "WindowsLauncher.cs").write_bytes(source.replace(b"\r\n", b"\n"))
+    icon(work / "DataLab.ico")
+    subprocess.run(
+        [str(compiler / "csc.exe"), "/nologo", "/noconfig", "/deterministic+", "/optimize+",
+         "/target:winexe", "/platform:anycpu", "/codepage:65001", "/win32icon:DataLab.ico",
+         "/r:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll",
+         "/out:DataLab.exe", "WindowsLauncher.cs"],
+        cwd=work, timeout=90, check=True,
+    )
+    return checked_file(work, "DataLab.exe")
+
+
 def frontend(root, work, offline):
     # A separate clean checkout of frontend inputs prevents developer .env, public/,
     # sourcemaps, stale dist/ files and VITE_* environment variables from entering a build.
@@ -318,6 +364,10 @@ def frontend(root, work, offline):
 
 def validate(files, profile=DEFAULT_PROFILE, *, archive_sha=None):
     required = FIXED - excluded(profile)
+    if "pyproject.toml" in files:
+        version = tomllib.loads(files["pyproject.toml"].decode())["project"]["version"]
+        if tuple(map(int, version.split("."))) >= (0, 2, 2):
+            required.add("DataLab.exe")
     if archive_sha in PRE_020_ARCHIVES:
         required -= {
             "examples/README.md", "lab/inquiry.py", "lab/previews.py",
@@ -340,6 +390,9 @@ def validate(files, profile=DEFAULT_PROFILE, *, archive_sha=None):
         if name.startswith("examples/") and name.endswith(".zip"):
             if digest(data) != CASES[Path(name).stem]:
                 raise ValueError(f"示例内容与审核版本不一致 {name}")
+        elif name == "DataLab.exe":
+            if not data.startswith(b"MZ"):
+                raise ValueError("DataLab.exe 启动器无效")
         elif name == "tools/uv.exe":
             if digest(data) != UV_EXE_SHA:
                 raise ValueError("uv 可执行文件校验失败")
@@ -436,6 +489,7 @@ def build(root, out, offline=False, profile=DEFAULT_PROFILE):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        files["DataLab.exe"] = windows_launcher(root, root / ".local/release-cache", work, offline)
         (work / "uv.exe").write_bytes(files["tools/uv.exe"])
         for folder in (root, root / "runtime"):
             subprocess.run(
@@ -449,7 +503,7 @@ def build(root, out, offline=False, profile=DEFAULT_PROFILE):
         make_zip(files, version, artifact, profile)
         sha = digest(artifact.read_bytes())
         verify(artifact, sha, profile)
-        target = out / f"DataLab-{version}-preview-{profile}-win-x64-{sha[:12]}.zip"
+        target = out / f"DataLab-{version}-preview-{profile}-win-x64-arm64-{sha[:12]}.zip"
         if not target.exists():
             with target.open("xb") as dest, artifact.open("rb") as src:
                 shutil.copyfileobj(src, dest)

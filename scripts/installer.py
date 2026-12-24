@@ -161,7 +161,7 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
                 raise RuntimeError(f"未生成 {link.parent.name} 快捷方式")
             shortcut = Dispatch("WScript.Shell").CreateShortcut(str(link))
             if (
-                Path(shortcut.TargetPath).resolve() != home / "Start DataLab.cmd"
+                Path(shortcut.TargetPath).resolve() != home / "DataLab.exe"
                 or Path(shortcut.WorkingDirectory).resolve() != home
                 or shortcut.Arguments
             ):
@@ -201,9 +201,19 @@ def exercise(setup: Path, version: str, hashes: dict) -> None:
 
         def uninstall(home=default, *, keep_desktop=None):
             run([home / "Uninstall.exe", "/S"])
-            # NSIS runs the uninstaller from a temporary copy.
+            # NSIS runs a temporary copy which can outlive its parent and the
+            # installed EXE. Wait for that copy to stop holding its image open
+            # before the disposable TEMP directory is cleaned up.
             for _ in range(200):
                 if not (home / "Uninstall.exe").exists() and not menu.exists():
+                    try:
+                        for copy in base.glob("~nsu*.tmp/Un.exe"):
+                            if copy.resolve().parent.parent != base:
+                                raise RuntimeError("卸载临时目录异常")
+                            copy.unlink(missing_ok=True)
+                    except PermissionError:
+                        time.sleep(0.1)
+                        continue
                     check_desktop(keep_desktop)
                     if any((home / name).exists() for name in hashes):
                         raise RuntimeError("未清理安装文件")
@@ -268,6 +278,8 @@ def build(archive: Path, expected: str, output: Path, offline: bool = False):
         shutil.copyfile(archive, bundle)
         manifest = release.verify(bundle, expected, "cc0")
         version = manifest["version"]
+        if "DataLab.exe" not in manifest["files"]:
+            raise ValueError("旧版 ZIP 缺少双架构启动器，请使用对应的旧版安装器构建脚本")
         hashes = stage(work, bundle, manifest)
         icon(work / "DataLab.ico")
         (work / "installer.nsi").write_bytes(release.checked_file(ROOT, "scripts/installer.nsi"))
@@ -277,7 +289,7 @@ def build(archive: Path, expected: str, output: Path, offline: bool = False):
             [exe, "/V2", "/WX", "/NOCONFIG", "/INPUTCHARSET", "UTF8", "installer.nsi"],
             cwd=work, env=env, timeout=180, check=True,
         )
-        setup = work / f"DataLab-{version}-Setup-win-x64.exe"
+        setup = work / f"DataLab-{version}-Setup-Windows.exe"
         sha = release.digest(setup.read_bytes())
         exercise(setup, version, hashes)
         print(f"OK  {len(hashes)} files, locations, shortcuts, launcher, reinstall, safe removal")

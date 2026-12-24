@@ -665,7 +665,7 @@ class Bridge:
         raise ValueError("未知操作")
 
 
-def main():
+def main(on_ready=None):
     bridge = Bridge()
     page = Path(__file__).resolve().parents[1] / "ui/dist/index.html"
     if not page.exists():
@@ -683,6 +683,8 @@ def main():
 
     bridge._closing = drafts.CloseGuard(window, bridge._tasks, bridge._cfg)
     window.events.closing += bridge._closing.request
+    if on_ready is not None:
+        window.events.loaded += on_ready
     webview.start(gui="edgechromium", private_mode=True)
 
 

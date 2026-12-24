@@ -1,10 +1,10 @@
-# DataLab 0.2.1 Windows 免费版构建与验收
+# DataLab 0.2.2 Windows 免费版构建与验收
 
 DataLab 桌面版采用 MIT 许可证，用户自带模型服务和所需的 API 密钥。第三方模型服务可能收费。先构建并验证 Windows ZIP，再从同一份双示例 ZIP [生成安装器](windows-installer.md)。两种产物均未签名。脚本不会上传产物、发布版本或修改开发项目的模型设置。用户说明在 [windows-quickstart.md](windows-quickstart.md)，也包含在包内的 `Readme.txt`。
 
 ## 1. 构建
 
-在 Windows 11 x64 上准备 Python 3.12、Node.js 和 npm。已测试的开发工具版本为 Python 3.12.7、Node.js 20.20.2、npm 10.8.2。以下命令在仓库根目录执行，使用已有的开发虚拟环境。新检出的仓库可改用 `py -3.12` 运行构建脚本。
+在 Windows 11 x64 上准备 x64 Python 3.12、Pillow、Node.js 和 npm。已测试的开发工具版本为 Python 3.12.7、Node.js 20.20.2、npm 10.8.2。以下命令在仓库根目录执行，使用已有的开发虚拟环境。新检出的仓库可改用安装了 Pillow 的 x64 Python 3.12 运行构建脚本。
 
 ```powershell
 & .venv/Scripts/python.exe scripts/release.py
@@ -18,7 +18,7 @@ DataLab 桌面版采用 MIT 许可证，用户自带模型服务和所需的 API
 & .venv/Scripts/python.exe scripts/release.py --examples all --output .local/internal-releases
 ```
 
-首次构建会从 [PyPI 的 uv 0.12.0 发行文件](https://pypi.org/project/uv/0.12.0/#files)取得指定的 Windows x64 wheel，并通过 npm 按锁文件安装前端依赖。下载缓存可用后可以加 `--offline`。在相同工作树与工具版本下，使用两个目录核对可重复性。
+首次构建会从 [NuGet](https://www.nuget.org/packages/Microsoft.Net.Compilers.Toolset/4.14.0) 获取固定摘要的 Roslyn 4.14.0 编译器，在临时目录将 scripts/WindowsLauncher.cs 编译为可重建的 AnyCPU 启动器。编译器不会进入发行包。构建还会从 [PyPI 的 uv 0.12.0 发行文件](https://pypi.org/project/uv/0.12.0/#files)取得指定的 Windows x64 wheel，并通过 npm 按锁文件安装前端依赖。下载缓存和 Roslyn 缓存就绪后可以加 `--offline`。在相同工作树与工具版本下，使用两个目录核对可重复性。
 
 ```powershell
 & .venv/Scripts/python.exe scripts/release.py --offline --output .local/releases/a
@@ -27,10 +27,16 @@ DataLab 桌面版采用 MIT 许可证，用户自带模型服务和所需的 API
 
 两个控制台输出的 SHA-256 应当相同。若不一致，先确认构建期间没有人修改源码、脚本、许可文本、前端依赖和示例包。ZIP 使用固定文件顺序、时间及权限位，Python 模块、说明文件和脚本模板统一使用 LF，启动批处理使用 CRLF，已审核示例按字节原样保留。不同压缩库、npm 或 Node.js 版本可能影响摘要。
 
+### 目标系统和架构
+
+同一份 Windows 安装器和 ZIP 适用于 x64 和 Windows 11 ARM64。安装器检测系统原生架构，图形启动器用 IsWow64Process2 复核。拒绝 32 位 Windows 和 Windows 10 ARM64。ARM64 依靠 [Windows 11 的 x64 仿真](https://learn.microsoft.com/zh-cn/windows/arm/apps-on-arm-x86-emulation)，尚需 ARM64 真机验收。不要把该发行包标为 ARM64 原生版。
+
+启动器按用户和系统两处注册表检测 WebView2，缺少时才取得官方 Evergreen 引导程序，校验签名和产品名后安装并复查。启动脚本将 uv 的解释器请求固定为 `cpython-3.12-windows-x86_64-none`，再检查解释器报告的平台。两个架构均使用 x64 uv、x64 CPython、x64 WebView2 加载器和同一批锁定的依赖。分析环境沿用桌面解释器。Python、依赖和 WebView2 均未打包。
+
 ### 安装目录和版本兼容
 
-- 桌面程序与 UI 同为 0.2.1。构建前核对 `pyproject.toml`、`uv.lock`、`ui/package.json` 和 `ui/package-lock.json` 的项目版本。启动器在清单校验成功后显示桌面版本。
-- 公开候选包解压到 `DataLab-0.2.1-cc0`，内部版解压到 `DataLab-0.2.1-all`。各版本使用独立的安装目录和桌面 `.venv`。使用同一个上级文件夹时，仍须确认同名目录不存在。
+- 桌面程序与 UI 同为 0.2.2。构建前核对 `pyproject.toml`、`uv.lock`、`ui/package.json` 和 `ui/package-lock.json` 的项目版本。启动器在清单校验成功后显示桌面版本。
+- 公开候选包解压到 `DataLab-0.2.2-cc0`，内部版解压到 `DataLab-0.2.2-all`。各版本使用独立的安装目录和桌面 `.venv`。使用同一个上级文件夹时，仍须确认同名目录不存在。
 - `runtime/` 中的 `datalab-analysis` 单独管理版本。本轮沿用 0.1.0 的计算依赖和原锁文件，避免因桌面补丁改变项目记录的计算环境摘要。以后确实变更计算依赖时，须单独验证历史分析复算。
 - 默认 uv 下载缓存可复用，应用安装和项目环境均复制依赖，避免就地修改缓存内容。不要删除仍有版本在用的托管 Python。用户偏好、示例副本、同一项目的 `.workbench` 及凭据可能被多个版本共用。更新或回退时先退出全部版本并备份项目、设置和示例，避免同时编辑同一项目。
 
@@ -57,7 +63,7 @@ $expected = '本次构建输出的 64 位 SHA-256'
 & .venv/Scripts/python.exe scripts/check_release.py $archive --sha256 $expected
 ```
 
-核对公开候选包时，在第一条命令末尾加上 `--examples cc0`，明确拒绝误选的内部版。第一条命令在不执行包内程序的情况下校验文件摘要、清单、重复文件、额外路径、版本、应用入口、工具及示例。第二条在新的临时目录执行真实启动器，调用 `--check` 安装项目环境并检查所选配置的全部真实示例。随后使用包内 Python 与 uv 启动隔离脚本并核对计算值，在隐藏 WebView2 窗口点击一个示例，最后在**临时副本**中添加未收录的示例、改写一个程序文件，分别验证启动器会阻止打开。此过程会使用 Windows AppContainer、uv 缓存和本机 WebView2，不会使用个人项目或调用付费模型。环境依赖可能需要下载。
+核对公开候选包时，在第一条命令末尾加上 `--examples cc0`，明确拒绝误选的内部版。第一条命令在不执行包内程序的情况下校验文件摘要、清单、重复文件、额外路径、版本、应用入口、工具及示例。第二条在新的临时目录执行真实启动器，调用 `--check` 安装项目环境并检查所选配置的全部真实示例。随后使用首次启动准备的 Python 与包内 uv 启动隔离脚本并核对计算值，在隐藏 WebView2 窗口点击一个示例，最后在**临时副本**中添加未收录的示例、改写一个程序文件，分别验证启动器会阻止打开。此过程会使用 Windows AppContainer、uv 缓存和本机 WebView2，不会使用个人项目或调用付费模型。环境依赖可能需要下载。
 
 ### 隔离测试首次安装
 
@@ -89,7 +95,7 @@ $tempTests = Join-Path $env:TEMP ("DataLab-tests-" + [guid]::NewGuid().ToString(
 
 ## 4. 公开发布前需要另行核对的内容
 
-1. 用全新 Windows 11 x64 普通用户环境复验安装、首次解释器下载、代理及断网失败提示、升级与回退。开发机临时目录测试不能覆盖所有机器策略。另需覆盖缺少 [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) 的场景。现有启动器会在桌面窗口无法启动时提示检查 WebView2。
+1. 分别用全新 Windows x64 和 Windows 11 ARM64 普通用户环境复验安装、首次解释器下载、代理及断网失败提示、升级与回退。开发机临时目录测试不能覆盖所有机器策略。另需覆盖缺少 [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) 的场景。核对缺少时的联网补装、签名失败中止、已有运行时跳过安装、启动进度和重试。ARM64 设备还应预装原生 ARM64 Python，确认日志中仍为 x64 CPython，验证两个示例、受限计算及离线重开。
 2. 检查正式版本标识、发布签名、下载渠道、升级方式和撤回预案。本流程未持有或调用签名凭据，也未向用户发送产物。
 3. 核对示例的再分发授权与署名要求。[Palmer Penguins 项目](https://allisonhorst.github.io/palmerpenguins/)及 [nycflights13 项目](https://nycflights13.tidyverse.org/)列出 CC0。[Grunfeld 的 plm 资料](https://vincentarelbundock.github.io/Rdatasets/doc/plm/Grunfeld.html)与 [CWRU 轴承数据中心](https://engineering.case.edu/bearingdatacenter/welcome)可追溯数据来源，但本次未在这两页找到明确的商业转分发授权。需在取得适用授权、替换数据或调整公开分发内容后，再决定是否对外提供有关示例。
 4. 核对前端打包依赖、字体、uv、Python 及二进制库的完整许可、版权告知和已知安全问题。随包文本与组件清单是核查起点，不能单独证明商业分发合规。

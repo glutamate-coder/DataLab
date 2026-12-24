@@ -108,7 +108,7 @@ def test_missing_license_still_permits_warned_local_preview(monkeypatch):
 def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
     app = release.source_files(release.ROOT)
     version = release.check_versions(release.ROOT, app)
-    assert version == "0.2.1"
+    assert version == "0.2.2"
     runtime = tomllib.loads(app["runtime/pyproject.toml"].decode())["project"]
     assert (runtime["name"], runtime["version"]) == ("datalab-analysis", "0.1.0")
     ui = tmp_path / "ui"
@@ -201,6 +201,55 @@ def test_cold_start_checks_interpreter_origin(monkeypatch, tmp_path):
 def test_cold_test_never_falls_through_to_open_app(tmp_path):
     with pytest.raises(ValueError, match="自检模式"):
         check_first_start.launch(tmp_path, {}, "")
+
+
+def test_dual_archives_require_the_graphical_launcher(files, tmp_path):
+    files["pyproject.toml"] = b'[project]\nversion="0.2.2"'
+    files.pop("DataLab.exe", None)
+    with pytest.raises(ValueError, match="DataLab.exe"):
+        release.make_zip(files, "0.2.2", tmp_path / "missing-launcher.zip")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows .NET Framework")
+def test_launcher_platform_matrix_and_webview_detection(tmp_path):
+    # Compile the production policy and a caller in one assembly. No downloads,
+    # registry writes, UI or simulated processor environment variables.
+    source = release.ROOT / "scripts/WindowsLauncher.cs"
+    assert source.is_file()
+    harness = tmp_path / "PolicyTest.cs"
+    harness.write_text("""
+using System;
+class PolicyTest {
+    static int Main() {
+        if (StartupPolicy.Host(0x8664, 19045) != "x64") return 1;
+        if (StartupPolicy.Host(0xAA64, 22000) != "ARM64") return 2;
+        if (StartupPolicy.Host(0xAA64, 19045) != null) return 3;
+        if (StartupPolicy.Host(0x14c, 22631) != null) return 4;
+        if (StartupPolicy.Host(0x200, 22631) != null) return 5;
+        if (StartupPolicy.WebViewVersion("0.0.0.0", null) != null) return 6;
+        if (StartupPolicy.WebViewVersion(null, "144.0.1.2") != "144.0.1.2") return 7;
+        if (StartupPolicy.WebViewVersion("142.1.0.1", "") != "142.1.0.1") return 8;
+        if (StartupPolicy.WebViewVersion("bad", "140.1.0.2") != "140.1.0.2") return 9;
+        return 0;
+    }
+}
+""", encoding="utf8")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/codepage:65001", "/main:PolicyTest",
+                    "/out:policy.exe", source, harness], cwd=tmp_path, check=True, timeout=30)
+    subprocess.run([tmp_path / "policy.exe"], check=True, timeout=20)
+
+
+def test_reject_incompatible_python_before_loading_dependencies(monkeypatch):
+    import sysconfig
+    from scripts import launch
+
+    for platform in ("win32", "win-arm64"):
+        monkeypatch.setattr(sysconfig, "get_platform", lambda: platform)
+        with pytest.raises(RuntimeError, match="x64"):
+            launch.require_x64_python()
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    launch.require_x64_python()
 
 
 def test_cc0_source_roster():

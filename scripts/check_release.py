@@ -12,9 +12,12 @@ from release import install_directory, verify
 
 
 def native_check(count):
+    import runpy
+    import uuid
     from unittest.mock import patch
 
     import webview
+    import win32event
 
     from lab import desktop
 
@@ -73,7 +76,17 @@ def native_check(count):
             patch.object(webview, "create_window", create_hidden),
             patch.object(webview, "start", lambda **kwargs: start(visit, **kwargs)),
         ):
-            desktop.main()
+            if Path("DataLab.exe").exists():
+                name = "Local\\DataLab-" + uuid.uuid4().hex
+                event = win32event.CreateEvent(None, True, False, name)
+                launch = runpy.run_path("DataLab.pyw")
+                launch["require_x64_python"]()
+                launch["open_desktop"](name)
+                if win32event.WaitForSingleObject(event, 0) != win32event.WAIT_OBJECT_0:
+                    raise RuntimeError("WebView2 未向启动器报告就绪")
+                print("OK launcher readiness signal", flush=True)
+            else:
+                desktop.main()
         if errors:
             raise errors[0]
 
@@ -115,7 +128,22 @@ def check(path, expected):
             archive.extractall(tmp)
         root = Path(tmp) / install_directory(manifest["version"], manifest["examples"])
         cmd = [str(system / "cmd.exe"), "/d", "/c", "call", "Start DataLab.cmd"]
-        subprocess.run([*cmd, "--check"], cwd=root, check=True, timeout=600)
+        if (root / "DataLab.exe").is_file():
+            local = Path(tmp) / "Local"
+            local.mkdir()
+            checked = subprocess.run(
+                [root / "DataLab.exe", "--check"], cwd=root, timeout=600,
+                env={**os.environ, "LOCALAPPDATA": str(local)}, check=False,
+            )
+            log = local / "DataLab/logs/startup.log"
+            output = log.read_text("utf8") if log.exists() else ""
+            if checked.returncode or not all(token in output for token in (
+                "OK x64 CPython", "OK flights", "OK penguins", "WebView2 ",
+            )):
+                raise RuntimeError(f"启动器自检失败 {checked.returncode}\n{output[-1600:]}")
+            print("OK DataLab.exe, x64 Python and examples", flush=True)
+        else:
+            subprocess.run([*cmd, "--check"], cwd=root, check=True, timeout=600)
         driver = (
             "import os, sys, time, tempfile\nfrom pathlib import Path\n"
             "sys.path.insert(0,os.getcwd())\n"

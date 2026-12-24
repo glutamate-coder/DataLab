@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
 set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 set "UV_LINK_MODE=copy"
@@ -21,7 +21,7 @@ if not exist "ui\dist\index.html" (
   popd
 )
 echo Starting DataLab...
-uv sync --locked --no-dev --inexact --system-certs --python 3.12
+uv sync --locked --no-dev --inexact --system-certs --python cpython-3.12-windows-x86_64-none
 if errorlevel 1 goto fail
 start "" ".venv\Scripts\pythonw.exe" -m lab.desktop
 exit /b 0

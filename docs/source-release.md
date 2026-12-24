@@ -7,7 +7,7 @@
 先从可信发布渠道取得 ZIP 文件与对应的 SHA-256。请在解压或运行代码之前使用 PowerShell 校验整个文件，比较全部 64 位十六进制字符。文件名中的版本号请按实际下载版本填写。
 
 ```powershell
-$zip = '.\DataLab-0.2.1-source.zip'
+$zip = '.\DataLab-0.2.2-source.zip'
 $expected = Read-Host '输入可信渠道公布的 SHA-256'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ($expected -notmatch '^[0-9A-Fa-f]{64}$' -or $actual -ne $expected) {
@@ -48,6 +48,6 @@ Get-ChildItem -LiteralPath $out
 - 仅附带两份固定摘要的实测示例，数据源为 [Palmer Penguins](https://allisonhorst.github.io/palmerpenguins/) 和 [nycflights13](https://nycflights13.tidyverse.org/)，均标注 CC0。示例 ZIP 自带对应公开数据、离线回看所需的分析记录、脚本和中间结果。替换任何一个示例都需要重新审核内容、来源及摘要。
 - README 仅附带 `docs/demo/` 下两段经审核并固定摘要的操作动图。更新时请逐帧检查可见数据与路径，确认可以公开后再更新 `DEMOS` 清单。
 - 不自动收集其他媒体、用户项目、Git 元数据、环境文件、凭据、运行环境、缓存、开发记录或本地构建目录。文字扫描可发现常见凭据和用户目录痕迹，不能保证识别所有私人信息。请另行检查源文件、测试夹具、文档与示例中的实际内容。
-- 在独立目录按[开发与验证](guide.md#开发与验证)安装依赖并构建前端。桌面应用与计算环境各有一份锁文件。运行涉及本机脚本的测试前，请同时执行根目录的 `uv sync --locked --python 3.12` 和 `uv sync --directory runtime --locked --python 3.12 --link-mode copy`。如果只准备了前者，探索测试会提示“项目环境尚未准备好”。
+- 在独立目录按[开发与验证](guide.md#开发与验证)安装依赖并构建前端。桌面应用与计算环境各有一份锁文件。运行涉及本机脚本的测试前，请同时执行根目录的 `uv sync --locked --python cpython-3.12-windows-x86_64-none` 和 `uv sync --directory runtime --locked --python cpython-3.12-windows-x86_64-none --link-mode copy`。如果只准备了前者，探索测试会提示“项目环境尚未准备好”。
 - 真实模型测试需要用户自行配置服务，可能产生费用。源码审查和打包都不会执行这些测试。
 - 如需制作可直接启动的 Windows 版本，另见 [Windows 打包核验步骤](windows-release.md)。

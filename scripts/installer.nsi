@@ -7,6 +7,7 @@ SetCompressor /SOLID zlib
 SetDateSave off
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "WinVer.nsh"
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
 !include "metadata.nsh"
@@ -16,7 +17,7 @@ SetDateSave off
 !define PROBEINI "$TEMP\DataLab-installer.ini"
 !define PROBESECTION "DataLab-${VERSION}"
 Name "${PRODUCT}"
-OutFile "DataLab-${VERSION}-Setup-win-x64.exe"
+OutFile "DataLab-${VERSION}-Setup-Windows.exe"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "DataLab"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -49,8 +50,8 @@ Page custom ShortcutPage ShortcutLeave
 
 LangString Welcome ${LANG_ENGLISH} "Install ${PRODUCT}"
 LangString Welcome ${LANG_SIMPCHINESE} "安装 ${PRODUCT}"
-LangString Overview ${LANG_ENGLISH} "Explore two examples, penguin body mass and New York flight delays.$\r$\n$\r$\nChoose your installation folder and shortcuts for this account.$\r$\n$\r$\nFirst launch needs internet access for Python and dependencies. AI is optional and may incur provider fees."
-LangString Overview ${LANG_SIMPCHINESE} "内含企鹅体重比较和纽约航班延误两个完整分析示例。$\r$\n$\r$\n仅为当前用户安装。你可以选择安装目录和快捷方式。$\r$\n$\r$\n首次启动需要联网准备 Python 和依赖。AI 功能可选，启用后模型服务商可能收费。"
+LangString Overview ${LANG_ENGLISH} "For Windows x64 and Windows 11 ARM64 (x64 emulation).$\r$\n$\r$\nChoose your installation folder and shortcuts for this account.$\r$\n$\r$\nFirst launch downloads Python, dependencies and WebView2 if missing. AI is optional and may incur provider fees."
+LangString Overview ${LANG_SIMPCHINESE} "适用于 Windows x64 和 Windows 11 ARM64。ARM64 通过系统的 x64 仿真运行。$\r$\n$\r$\n仅为当前用户安装。你可以选择安装目录和快捷方式。$\r$\n$\r$\n首次启动需联网准备 Python 和依赖，缺少 WebView2 时会自动补装。AI 功能可选，启用后模型服务商可能收费。"
 LangString LicenseInfo ${LANG_ENGLISH} "DataLab uses the MIT License. See notices for third-party licenses."
 LangString LicenseInfo ${LANG_SIMPCHINESE} "DataLab 采用 MIT 许可证。第三方许可见安装目录中的 notices 文件夹。"
 LangString Continue ${LANG_ENGLISH} "Click Next to choose the installation folder."
@@ -65,8 +66,8 @@ LangString DesktopOption ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString DesktopOption ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 LangString Review ${LANG_ENGLISH} "Installation folder"
 LangString Review ${LANG_SIMPCHINESE} "安装目录"
-LangString Ready ${LANG_ENGLISH} "Open ${PRODUCT} from the Start menu when you are ready.$\r$\n$\r$\nOn first launch, stay online while the terminal sets up Python and dependencies. Once the app opens, you can explore the examples without an API key."
-LangString Ready ${LANG_SIMPCHINESE} "请从开始菜单打开 ${PRODUCT}。$\r$\n$\r$\n首次启动时请保持联网，等待命令窗口完成 Python 和依赖准备。打开工作台后，无需 API 密钥即可浏览示例。"
+LangString Ready ${LANG_ENGLISH} "Open ${PRODUCT} from the Start menu when you are ready.$\r$\n$\r$\nOn first launch, stay online while the startup window sets up Python and dependencies. Once the app opens, you can explore the examples without an API key."
+LangString Ready ${LANG_SIMPCHINESE} "请从开始菜单打开 ${PRODUCT}。$\r$\n$\r$\n首次启动时请保持联网，等待启动窗口完成 Python 和依赖准备。打开工作台后，无需 API 密钥即可浏览示例。"
 LangString un.RemoveInfo ${LANG_ENGLISH} "Close DataLab before removal. Projects, settings, credentials, sample copies and downloaded environments are kept."
 LangString un.RemoveInfo ${LANG_SIMPCHINESE} "卸载前请关闭 DataLab。项目、设置、凭据、示例副本及已下载的运行环境会保留。"
 LangString Occupied ${LANG_ENGLISH} "Choose a new or empty local folder. Existing files (including .venv) and linked directories cannot be used.$\r$\n$INSTDIR"
@@ -77,6 +78,9 @@ LangString Failed ${LANG_ENGLISH} "Setup could not finish. Close DataLab and che
 LangString Failed ${LANG_SIMPCHINESE} "安装未完成。请关闭 DataLab，检查磁盘空间和目录写入权限。"
 LangString un.Failed ${LANG_ENGLISH} "Close DataLab and retry removal from the original installation directory."
 LangString un.Failed ${LANG_SIMPCHINESE} "请关闭 DataLab，在原安装目录中重试卸载。"
+
+LangString Unsupported ${LANG_ENGLISH} "Requires Windows x64 or Windows 11 ARM64 with x64 emulation. 32-bit Windows is unsupported."
+LangString Unsupported ${LANG_SIMPCHINESE} "需要 Windows x64 或支持 x64 仿真的 Windows 11 ARM64。此版本不支持 32 位系统。"
 
 Var Probe
 Var Destination
@@ -206,8 +210,13 @@ Function .onInit
   ${GetOptions} $0 "/NoDesktop" $1
   IfErrors +2
   StrCpy $WantDesktop ${BST_UNCHECKED}
-  ${IfNot} ${IsNativeAMD64}
-    MessageBox MB_ICONSTOP "DataLab requires Windows x64." /SD IDOK
+  ${If} ${IsNativeARM64}
+    ${IfNot} ${AtLeastWin11}
+      MessageBox MB_ICONSTOP "$(Unsupported)" /SD IDOK
+      Abort
+    ${EndIf}
+  ${ElseIfNot} ${IsNativeAMD64}
+    MessageBox MB_ICONSTOP "$(Unsupported)" /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
@@ -284,7 +293,7 @@ Section
   SetOutPath "$INSTDIR"
   CreateDirectory "$Menu"
   StrCpy $0 "$Menu\${PRODUCT}.lnk"
-  CreateShortcut "$0" "$INSTDIR\Start DataLab.cmd" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+  CreateShortcut "$0" "$INSTDIR\DataLab.exe" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
   IfErrors failed
   Call LinkHash
   StrCmp $Fingerprint "" failed
@@ -293,7 +302,7 @@ Section
   ${If} $WantDesktop == ${BST_CHECKED}
     CreateDirectory "$DesktopFolder"
     StrCpy $0 "$DesktopFolder\${PRODUCT}.lnk"
-    CreateShortcut "$0" "$INSTDIR\Start DataLab.cmd" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+    CreateShortcut "$0" "$INSTDIR\DataLab.exe" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL "" "${PRODUCT}"
     IfErrors failed
     Call LinkHash
     StrCmp $Fingerprint "" failed
