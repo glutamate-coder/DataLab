@@ -58,6 +58,34 @@ def request(index=0):
     return {"probe": spec("tables[0].value." + method + "()")}
 
 
+@pytest.mark.parametrize("entry", ["explore", "design", "chat"])
+def test_refresh_packages_after_probe(lab, entry):
+    p, _, _ = lab
+    node = p.draft("原方案") if entry == "chat" else None
+    observed = []
+
+    def service(prompt, data):
+        encoded, _ = adaptive.prepare(prompt, data, p.agent.cfg.v)
+        body = json.loads(encoded)
+        ctx = body.get("context", body)
+        observed.append(ctx["environment"]["installed_packages"])
+        if len(observed) == 1:
+            # A concurrent task finishes installing while the model is thinking.
+            path = p.runtime / ".venv/Lib/site-packages/example-1.7.dist-info"
+            path.mkdir(parents=True)
+            (path / "METADATA").write_text("Name: example\nVersion: 1.7\n", "utf8")
+            return request()
+        if entry == "design":
+            return plan()
+        if entry == "chat":
+            return {"intent": "explain", "answer": "已核对"}
+        return {"items": [{"question": "核对均值？", "fields": ["value"]}]}
+
+    p.agent.ask = service
+    run(p, entry, node)
+    assert observed == [{}, {"example": "1.7"}]
+
+
 def run(p, entry, node=None):
     if entry == "explore":
         return p.suggest(direction="核对汇总")

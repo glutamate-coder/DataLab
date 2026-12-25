@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ast
-import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -20,7 +20,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, field_validator
 
 from . import dataio as io
-from .sandbox import NO_WINDOW, isolation
+from .sandbox import NO_WINDOW, Cancelled, isolation
 
 BASE = Path(__file__).resolve().parents[1] / "runtime"
 WORKER = Path(__file__).with_name("worker.txt")
@@ -112,7 +112,7 @@ def preparations(base):
     with _INSTALL_LOCK:
         return [
             view.snapshot() for path, view in _INSTALLS.items()
-            if path == base / "runtime" or path.parent == base / "environments"
+            if path == base / "runtime"
         ]
 
 
@@ -120,6 +120,63 @@ def preparation(thread):
     with _INSTALL_LOCK:
         view = _INSTALLS.get(_PREPARING.get(thread))
         return view.snapshot() if view else None
+
+
+class RuntimeLock:
+    """Writer priority. Never wait on this condition while holding a project history lock."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.readers = self.waiting = 0
+        self.writing = False
+        self.published = {}
+
+    def _wait(self, busy, cancel):
+        while busy():
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("已取消等待项目环境")
+            self.condition.wait(0.1 if cancel is not None else None)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("已取消等待项目环境")
+
+    @contextmanager
+    def read(self, cancel=None):
+        with self.condition:
+            self._wait(lambda: self.writing or self.waiting, cancel)
+            self.readers += 1
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.readers -= 1
+                if not self.readers:
+                    self.condition.notify_all()
+
+    @contextmanager
+    def write(self, cancel=None):
+        with self.condition:
+            self.waiting += 1
+            self.condition.notify_all()
+            try:
+                self._wait(lambda: self.writing or self.readers, cancel)
+                self.writing = True
+            finally:
+                self.waiting -= 1
+                self.condition.notify_all()
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.writing = False
+                self.condition.notify_all()
+
+
+def runtime_lock(runtime):
+    key = runtime.resolve()
+    with _INSTALL_LOCK:
+        if key not in ENV_LOCKS:
+            ENV_LOCKS[key] = RuntimeLock()
+        return ENV_LOCKS[key]
 
 
 @contextmanager
@@ -130,8 +187,7 @@ def _prepare_environment(runtime):
     with _INSTALL_LOCK:
         _PREPARING[thread] = runtime
     try:
-        with ENV_LOCKS.setdefault(runtime, threading.RLock()):
-            yield
+        yield
     finally:
         with _INSTALL_LOCK:
             _PREPARING.pop(thread, None)
@@ -188,7 +244,7 @@ def _check_lock(raw):
     return budget / 1024**2
 
 
-def _install(runtime, raw, resolve, repair, view):
+def _install(runtime, raw, resolve, repair, view, *, locked=None):
     """Use temporary mirror URLs without rewriting saved project/replay locks."""
     uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv.exe")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "VIRTUAL_ENV", "PYTHON"))}
@@ -199,7 +255,9 @@ def _install(runtime, raw, resolve, repair, view):
     )
     lock = runtime / "uv.lock"
     # Prefer already reviewed versions when resolving an approved addition.
-    original = (lock if lock.exists() else BASE / "uv.lock").read_text("utf8")
+    original = locked if locked is not None else (
+        lock if lock.exists() else BASE / "uv.lock"
+    ).read_text("utf8")
     budget = _check_lock(original)
     sources = (True, False)
     for operation in (["lock", "sync"] if resolve else ["sync"]):
@@ -250,19 +308,10 @@ def _install(runtime, raw, resolve, repair, view):
 
 
 def select_environment(runtime, extras, restore=None):
-    """Never resync a live venv in order to satisfy a different job's dependencies."""
-    initial = runtime / "approved.json"
-    installed = json.loads(initial.read_text("utf8")) if initial.exists() else []
-    base_lock = runtime / "uv.lock"
-    if restore:
-        identity = io.sha(restore / "uv.lock")
-        if base_lock.exists() and io.sha(base_lock) == identity:
-            return runtime
-    elif not set(extras).difference(installed):
-        return runtime
-    else:
-        identity = hashlib.sha256(json.dumps(sorted(extras)).encode()).hexdigest()
-    return io.guard(runtime.parent, Path("environments") / identity[:20])
+    """All dependency sets and historical runs use the same project runtime."""
+    for extra in extras:
+        safe_package(extra)
+    return runtime
 
 
 def save(p, obj):
@@ -278,15 +327,48 @@ def slug(name):
     return re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", name[:24]).strip(" .") or "分析"
 
 
-def packages(runtime):
-    path = runtime / "uv.lock"
-    if not path.is_file():
+def _installed(runtime):
+    """Read only package metadata from the worker's site directory. Never import it."""
+    sites = io.guard(runtime, ".venv/Lib/site-packages")
+    if not sites.is_dir():
         return {}
-    return {
-        p["name"]: p["version"]
-        for p in tomllib.loads(path.read_text("utf8"))["package"]
-        if p.get("source", {}).get("registry")
-    }
+    result = {}
+    for dist in importlib.metadata.distributions(path=[str(sites)]):
+        metadata = dist.metadata
+        name, version = metadata.get("Name", ""), metadata.get("Version", "")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.!+-]*", version
+        ):
+            result[name] = version
+    return dict(sorted(result.items(), key=lambda kv: kv[0].lower()))
+
+
+def packages(runtime):
+    # UI snapshots can hold the project lock. A replay writer may need that lock
+    # to publish a step, so never wait for a writer here.
+    lock = runtime_lock(runtime)
+    with lock.condition:
+        if not lock.writing and not lock.waiting:
+            lock.published = {} if (runtime / ".sync-pending").exists() else _installed(runtime)
+        return dict(lock.published)
+
+
+def _inventory(installed):
+    info = dict(python_version=sys.version.split()[0], installed_packages=installed)
+    if not installed:
+        # A cold project may be opened for planning before the first sync.
+        info["base_requirements"] = tomllib.loads(
+            (BASE / "pyproject.toml").read_text("utf8")
+        )["project"]["dependencies"]
+    return info
+
+
+def environment_info(runtime, cancel=None, *, snapshot=None, expected=None):
+    if snapshot is not None:
+        with use_environment(runtime, cancel, snapshot=snapshot, expected=expected):
+            return _inventory(_installed(runtime))
+    with runtime_lock(runtime).read(cancel):
+        return _inventory({} if (runtime / ".sync-pending").exists() else _installed(runtime))
 
 
 def safe_package(name):
@@ -295,48 +377,145 @@ def safe_package(name):
     return name
 
 
-def prepare(runtime, extras=(), repair=False, restore=None):
-    with _prepare_environment(runtime):
-        runtime.mkdir(parents=True, exist_ok=True)
-        # Only generate manifests from our own template and previously approved package names.
-        manifest = runtime / "pyproject.toml"
-        lock = runtime / "uv.lock"
-        added = runtime / "approved.json"
-        incomplete = runtime / ".sync-pending"
+def _approved(folder, extras=()):
+    path = folder / "approved.json"
+    previous = json.loads(path.read_text("utf8")) if path.exists() else []
+    chosen = {}
+    # An explicit new pin replaces the previous one. Unpinned additions never
+    # silently discard a version the user has already requested.
+    for group in (previous, extras):
+        pins = {}
+        for spec in group:
+            name, _, version = safe_package(spec).partition("==")
+            key = re.sub(r"[-_.]+", "-", name).lower()
+            if version and pins.setdefault(key, version) != version:
+                raise ValueError("同一软件包指定了多个版本，请修改依赖。")
+            if key not in chosen or version:
+                chosen[key] = spec
+    return sorted(chosen.values())
 
-        chosen = json.loads(added.read_text("utf8")) if added.exists() else []
-        if restore:
-            chosen = json.loads((restore / "approved.json").read_text("utf8"))
-        chosen = sorted(set(safe_package(s) for s in [*chosen, *extras]))
-        raw = (BASE / "pyproject.toml").read_text("utf8")
-        if chosen:
-            raw = raw.replace(
-                "dependencies = [", "dependencies = [\n " + ", ".join(map(json.dumps, chosen)) + ","
-            )
+
+def _manifest(chosen):
+    raw = (BASE / "pyproject.toml").read_text("utf8")
+    if chosen:
+        raw = raw.replace(
+            "dependencies = [", "dependencies = [\n " + ", ".join(map(json.dumps, chosen)) + ","
+        )
+    return raw
+
+
+def _pending(runtime):
+    # Invalidate old ACL receipts, even if sync fails partway through.
+    (runtime / ".sync-pending").touch()
+    for flag in runtime.glob(".acl-*"):
+        flag.unlink()
+
+
+def prepare(runtime, extras=(), repair=False, *, cancel=None):
+    gate = runtime_lock(runtime)
+    manifest = runtime / "pyproject.toml"
+    lock = runtime / "uv.lock"
+    added = runtime / "approved.json"
+    incomplete = runtime / ".sync-pending"
+
+    def plan():
+        chosen = _approved(runtime, extras)
+        raw = _manifest(chosen)
         changed = not manifest.exists() or manifest.read_text("utf8") != raw
-        resolve = bool(chosen and not restore and (changed or not lock.exists()))
-        if restore or not chosen:
-            source = (restore or BASE) / "uv.lock"
-            _check_lock(source.read_text("utf8"))
-            if not lock.exists() or io.sha(lock) != io.sha(source):
-                shutil.copyfile(source, lock)
-                changed = True
-        installed = added.exists() and (runtime / ".venv/Lib/site-packages/numpy").exists()
-        if repair or changed or resolve or not installed or incomplete.exists():
-            # A failed sync may leave numpy in a partially updated environment.
-            incomplete.touch()
-            for flag in runtime.glob(".acl-*"):
-                flag.unlink()
-            with _track_install(runtime, chosen) as view:
-                _install(runtime, raw, resolve, repair, view)
-            if changed:
-                manifest.write_text(raw, "utf8")
-            incomplete.unlink()
-        else:
-            _check_lock(lock.read_text("utf8"))
-        if not added.exists() or json.loads(added.read_text("utf8")) != chosen:
-            save(added, chosen)
-        return packages(runtime)
+        if not chosen and lock.exists():
+            changed |= io.sha(lock) != io.sha(BASE / "uv.lock")
+        return chosen, raw, changed
+
+    def ready(changed):
+        return (
+            not repair and not changed and not incomplete.exists()
+            and added.exists() and lock.exists()
+            and (runtime / ".venv/Lib/site-packages/numpy").is_dir()
+        )
+
+    with _prepare_environment(runtime):
+        # The common no-op path must not serialize concurrent analyses.
+        with gate.read(cancel):
+            if ready(plan()[2]):
+                _check_lock(lock.read_text("utf8"))
+                return _installed(runtime)
+        with gate.write(cancel):
+            runtime.mkdir(parents=True, exist_ok=True)
+            # Re-read after waiting: another writer may have just added a package.
+            chosen, raw, changed = plan()
+            if not ready(changed):
+                resolve = bool(chosen and (changed or not lock.exists() or incomplete.exists()))
+                if not chosen:
+                    source = BASE / "uv.lock"
+                    _check_lock(source.read_text("utf8"))
+                    if not lock.exists() or io.sha(lock) != io.sha(source):
+                        shutil.copyfile(source, lock)
+                _pending(runtime)
+                with _track_install(runtime, chosen) as view:
+                    _install(runtime, raw, resolve, repair, view)
+                if changed:
+                    manifest.write_text(raw, "utf8")
+                save(added, chosen)
+                incomplete.unlink()
+            gate.published = _installed(runtime)
+            return dict(gate.published)
+
+
+def snapshot_environment(runtime, dest, restore=None, cancel=None, *, expected=None, extras=()):
+    """Pin this run's exact inputs without holding a read lock during model calls."""
+    with use_environment(runtime, cancel):
+        source = restore or runtime
+        if not restore and extras and _approved(runtime, extras) != _approved(runtime):
+            raise ValueError("项目依赖已变更，请核对版本后重试。")
+        for name in ("approved.json", "uv.lock", "pyproject.toml"):
+            shutil.copyfile(io.guard(source, name), dest / name)
+        digest = io.sha(dest / "uv.lock")
+        if expected and digest != expected:
+            raise ValueError("原环境锁缺失或已变化")
+        matches = not restore or digest == io.sha(runtime / "uv.lock")
+        return digest, _inventory(_installed(runtime)) if matches else None
+
+
+@contextmanager
+def use_environment(runtime, cancel=None, *, snapshot=None, expected=None):
+    """Use a stable environment. Only a mismatched replay needs exclusive access."""
+    gate = runtime_lock(runtime)
+    lock = runtime / "uv.lock"
+    pending = runtime / ".sync-pending"
+    if snapshot is not None:
+        saved = io.guard(snapshot, "uv.lock")
+        identity = io.sha(saved)
+        if expected and identity != expected:
+            raise ValueError("原环境锁缺失或已变化")
+    with gate.read(cancel):
+        if pending.exists():
+            raise ValueError("项目环境尚未同步完成，请修复运行环境。")
+        if snapshot is None or io.sha(lock) == identity:
+            yield
+            return
+    # Keep project manifests intact. The pending marker makes a crash recoverable
+    # on the next prepare, with the project's approved packages, not the old run's.
+    with gate.write(cancel):
+        if pending.exists():
+            raise ValueError("项目环境尚未同步完成，请修复运行环境。")
+        earlier = _approved(snapshot)
+        current = _approved(runtime)
+        old_lock = saved.read_text("utf8")
+        live_lock = lock.read_text("utf8")
+        _check_lock(old_lock)
+        _check_lock(live_lock)
+
+        def sync(chosen, pinned):
+            _pending(runtime)
+            with _prepare_environment(runtime), _track_install(runtime, chosen) as view:
+                _install(runtime, _manifest(chosen), False, False, view, locked=pinned)
+
+        try:
+            sync(earlier, old_lock)
+            yield
+        finally:
+            sync(current, live_lock)
+            pending.unlink()
 
 
 def repair_is_presentation_only(previous, proposed):
@@ -565,6 +744,8 @@ def execute(
     start=0,
     *,
     resumed=None,
+    snapshot=None,
+    expected=None,
 ):
     (dest / "tables").mkdir(exist_ok=True)
     (dest / "figures").mkdir(exist_ok=True)
@@ -580,7 +761,10 @@ def execute(
     )
     (dest / "analysis.py").write_text(src, "utf8")
     spec = dict(start=start, files=[], tables=[], keys=[], seed=seed, reused=bool(reused))
-    with isolation(runtime, cancel) as (job, run):
+    with (
+        use_environment(runtime, cancel, snapshot=snapshot, expected=expected),
+        isolation(runtime, cancel) as (job, run),
+    ):
         for i, (item, df) in enumerate(zip(inputs, frames)):
             srcfile = item["source"]
             raw = f"input_{i}{srcfile.suffix.lower()}"

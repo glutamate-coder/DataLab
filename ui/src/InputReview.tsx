@@ -192,8 +192,8 @@ function SharingSummary({ cfg, sampling }) {
             ? t('，以及下方确认的样例。', ' plus the sample rows you approve below.')
             : t('，默认不附加表格记录。', '. No table rows by default.')}
           {t(
-            '也可能发送问题、已确认的背景、字段说明和相关结果。',
-            ' Questions, confirmed notes, field definitions and relevant results may also be sent.',
+            '分析请求会附带项目环境的 Python 版本、包名和版本号，也可能发送问题、已确认的背景、字段说明和相关结果。',
+            ' Analysis requests include the project’s Python version, package names and versions. They may also include questions, confirmed notes, field definitions and relevant results.',
           )}
         </p>
         <p>

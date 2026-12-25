@@ -152,6 +152,7 @@ def test_private_two_phase_repair_runs_only_a_chart(tmp_path, monkeypatch):
     assert node == old and set(candidate) == {"token", "chart"}
     assert candidate["chart"]["layout"]["margin"]["b"] == 89
     assert len(calls) == 1
+    assert calls[0]["environment"]["installed_packages"] == {}
     body = json.dumps(calls[0], ensure_ascii=False)
     for excluded in (
         "PRIVATE",

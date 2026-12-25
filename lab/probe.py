@@ -9,7 +9,7 @@ import shutil
 import threading
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from . import adaptive, contracts, dataio, runner, sandbox
 
@@ -33,6 +33,7 @@ _TOOL = (
 )
 
 _COMMON = """
+environment.installed_packages 是项目已安装的包及版本，按版本选用 API。未就绪时仅可依赖 base_requirements 中即将准备的基础包及标准库。
 已提供 pd、np、tables 和空字典 metrics。tables[i] 按 exploration.inputs 从 0 编号，普通表是完整 DataFrame。只用实际字段名，按需转换类型，不猜取值。
 每个指标都要在 measures 声明，通常 1 至 5 项，最多 10 项，键 m1 至 m99 互异。table 和 fields 填主表序号和原字段，label 简述口径，单位未知留空，百分数乘 100 标 %。
 核对每个 label 与代码的分组、分母、排序和统计量一一对应。极值所在组和数量最多的组不可混用。代码直接写 metrics['m1']=...，键须完全一致。仅返回实算的有限数值标量。先检查分母、缺失与空组。必要时先查有效计数，不能用零或计数冒充估计值。禁止输出单条样本、标识符、类别原值及其编码。只读本轮输入，不打印、绘图、写文件、联网、装包或启动进程。"""
@@ -97,6 +98,7 @@ class Measure(BaseModel):
 
 
 class Probe(BaseModel):
+    _runtime_lock: str = PrivateAttr(default="")
     measures: list[Measure] = Field(min_length=1, max_length=10)
     code: str = Field(min_length=1, max_length=24000)
 
@@ -184,8 +186,14 @@ def validate(reply, datasets):
 
 
 def execute(runtime, frames, spec, cancel, sources):
-    runner.prepare(runtime)
-    with runner.isolation(runtime, cancel, timeout=60) as (job, run):
+    runner.prepare(runtime, cancel=cancel)
+    with (
+        runner.use_environment(runtime, cancel),
+        runner.isolation(runtime, cancel, timeout=60) as (job, run),
+    ):
+        lock = runtime / "uv.lock"
+        if lock.is_file():
+            spec._runtime_lock = dataio.sha(lock)
         files, keys = [], []
         for i, df in enumerate(frames):
             if cancel.is_set():
@@ -260,7 +268,7 @@ def investigate(project, ctx, frames, offset, cancel=None, publish=None):
             project.agent.ask_with_preferences(
                 "explore",
                 instructions(state, initial=True),
-                {**payload, "exploration": state},
+                {**payload, "exploration": state, "environment": runner.environment_info(project.runtime, cancel)},
             )
         )
         if cancel.is_set():
@@ -653,9 +661,8 @@ class Session:
         }
         if self._ref_sha:
             entry["ref_sha"] = self._ref_sha
-        lock = self.project.runtime / "uv.lock"
-        if lock.is_file():
-            entry["runtime_lock"] = dataio.sha(lock)
+        if proposal._runtime_lock:
+            entry["runtime_lock"] = proposal._runtime_lock
         self.offset += len(findings)
         self._error = ""
         self.rounds.append(entry)

@@ -166,9 +166,7 @@ def restore(p, ref, cancel):
         frames[0] = frame(p, dict(run_id=n["id"], op_id=n["ops"][start - 1]["id"]))
     dest = p.folder(n)
     env = runner.select_environment(p.runtime, [], dest)
-    runner.prepare(env, restore=dest)
-    if io.sha(env / "uv.lock") != n["lock"]:
-        raise ValueError("复算依赖不匹配")
+    runner.prepare(env, cancel=cancel)
     script = operations.compile_blocks([o["id"] for o in n["ops"][:end]], n["blocks"][:end])
     script += "\nmetrics['复算步骤数']=" + str(end - start)
     import uuid
@@ -198,6 +196,8 @@ def restore(p, ref, cancel):
             CodeTimer(),
             collect,
             start,
+            snapshot=dest,
+            expected=n["lock"],
             **(
                 {"resumed": resumed_values(n, len(n.get("prefix", [])), start)}
                 if start > len(n.get("prefix", []))

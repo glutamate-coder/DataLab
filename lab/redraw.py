@@ -111,7 +111,7 @@ def _layout_info(layout):
     return info
 
 
-def script_for(agent, figure, request):
+def script_for(agent, figure, request, *, runtime=None):
     series = [
         {
             "type": t.get("type"),
@@ -131,6 +131,7 @@ def script_for(agent, figure, request):
             "series": series,
             "layout_keys": list(figure.get("layout", {})),
             "layout_info": _layout_info(figure.get("layout", {})),
+            **({"environment": runner.environment_info(runtime)} if runtime else {}),
             "request": request,
         },
     )
@@ -178,12 +179,12 @@ def _script(reply):
 
 
 def render(runtime, figure, source):
-    # No data files, checkpoints, previous script or analysis dependencies are passed to the worker.
+    # No data files, checkpoints or previous script are passed to the worker.
     body = (
         f"title = {figure['title']!r}\ntraces = {figure['traces']!r}\n"
         f"layout = {figure.get('layout', {})!r}\n{source}"
     )
-    if not (runtime / ".venv/Lib/site-packages/numpy").is_dir():
+    if (runtime / ".sync-pending").exists() or not (runtime / ".venv/Lib/site-packages/numpy").is_dir():
         runner.prepare(runtime)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         result = runner.execute(
@@ -276,7 +277,7 @@ def redraw(project, args, layouts=None):
         agent = copy.deepcopy(project.agent)
         agent.require_enabled()
         node, ref, figure = _select(project, args)
-    source = script_for(agent, figure, request)
+    source = script_for(agent, figure, request, runtime=project.runtime)
     chart = render(project.runtime, figure, source)
     version = dict(
         **ref, request=request, model=agent.cfg.v["model"], source=source, chart=chart
@@ -529,6 +530,7 @@ class LayoutRepairs:
             payload = _layout_request(figure, args)
             self.attempted.add(key)
         try:
+            payload["environment"] = runner.environment_info(project.runtime)
             source = _script(agent.ask(LAYOUT_PROMPT, payload))
             chart = render(project.runtime, figure, source)
             if not _same_content(figure, chart):

@@ -1282,8 +1282,8 @@ export function PathView() {
           {plan.packages.length > 0 && (
             <p className="muted my-3">
               {t(
-                '确认后将从清华 PyPI 镜像安装，失败时自动切换到官方源。请核对包名和用途。',
-                'After approval, DataLab will try the TUNA mirror first, then PyPI if needed. Check the package names and purposes.',
+                '确认后将在项目共享环境中更新依赖，后续分析也能使用。优先使用清华 PyPI 镜像，失败时切换到官方源。请核对包名和用途。',
+                'These changes apply to future analyses in this project. DataLab tries the TUNA mirror first, then PyPI. Check the package names and purposes.',
               )}
             </p>
           )}

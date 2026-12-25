@@ -599,7 +599,13 @@ function Config() {
         </>
       ) : (
         <>
-          <h3>{t('Python 3.12 · 项目独立环境', 'Python 3.12 · Project environment')}</h3>
+          <h3>{t('Python 3.12 · 项目共享环境', 'Python 3.12 · Shared project environment')}</h3>
+          <p className="muted mt-2">
+            {t(
+              '本项目的分析共用已安装的包。脚本可以并行运行，更新依赖要等正在运行的脚本结束。',
+              'Analyses in this project share installed packages. Scripts can run in parallel. Package updates wait for running scripts to finish.',
+            )}
+          </p>
           <EnvironmentProgress progress={progress} project={p} />
           {progress.error && (
             <p className="warning" role="alert">

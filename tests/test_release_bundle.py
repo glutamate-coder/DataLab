@@ -116,7 +116,7 @@ def test_missing_license_still_permits_warned_local_preview(monkeypatch):
 def test_desktop_and_ui_advance_without_changing_analysis_environment(tmp_path):
     app = release.source_files(release.ROOT)
     version = release.check_versions(release.ROOT, app)
-    assert version == "0.2.7"
+    assert version == "0.2.8"
     runtime = tomllib.loads(app["runtime/pyproject.toml"].decode())["project"]
     assert (runtime["name"], runtime["version"]) == ("datalab-analysis", "0.1.0")
     ui = tmp_path / "ui"

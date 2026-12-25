@@ -19,13 +19,14 @@ def instructions(ctx, node, repairing, *, has_previous=False):
             '按 error 修复 previous 中的 Python 主体。只返回 {"blocks":[{"op_id":"原ID","source":"完整函数体"}],"needs_confirmation":""}。'
             "严格遵循 ordered_ops，逐字保留与故障无关的语句。括号报错按给出的行列只增、删或替换一个指定的括号，复制其余全部字符（包括空格和引号）。禁止抽取变量或重构表达式。若仅缺导入，只加一条 import，其余逐字复制。"
             "禁止补写 answer、checks、表或图，不能改变计算逻辑、筛选条件或口径。禁止跳过失败处、捕获后忽略、联网、读取凭据和文件、系统命令。"
+            "按 context.environment.installed_packages 中的包版本修复，禁止安装依赖。"
             "如无法在原计算逻辑下修复，返回空 blocks，在 needs_confirmation 说明原因。"
         )
     parts = [
         """为已采纳的方案编写 Python 主体。只返回 {"blocks":[{"op_id":"原样复制ID","source":"多行函数体字符串"}],"needs_confirmation":""}。
 按 ordered_ops 的顺序和 op_id 一一对应。approved 说明计算规则，不按其标题或子项另拆块。source 用 JSON 转义换行，首行无缩进，不写外层 def、解释或围栏。
 优先简短直接的向量计算，省略重复读取、与目标无关的防御性代码和长注释。逐步执行，每块有独立局部变量。全局已有 pd、np、Path、files、keys、tables。其他库在使用它的块内导入，只使用批准的依赖。不得联网、启动子进程、读取环境变量、安装软件、写文件或读取衍生文件。
-表格已按 context.datasets 顺序完整载入 DataFrame 列表 tables，直接使用 tables[i]，不得按文件名或路径重读。内置库包括 pandas、numpy、scipy。按实际列名和类型处理。数据先检查缺失、空组和分母。没有足够样本就说明局限，不虚构结果。只把确认的设计参数、固定随机种子作为常数，样本量、检验量及临界值等由实际输入动态计算。优先使用标准库函数和 scipy.stats、statsmodels。改变样本、模型、参数或口径须返回空 blocks 和具体 needs_confirmation。""",
+表格已按 context.datasets 顺序完整载入 DataFrame 列表 tables，直接使用 tables[i]，不得按文件名或路径重读。按 context.environment.installed_packages 中的发行包名和版本选用兼容 API，缺少必需依赖时用 needs_confirmation 说明。按实际列名和类型处理。数据先检查缺失、空组和分母。没有足够样本就说明局限，不虚构结果。只把确认的设计参数、固定随机种子作为常数，样本量、检验量及临界值等由实际输入动态计算。优先使用标准库函数和 scipy.stats、statsmodels。改变样本、模型、参数或口径须返回空 blocks 和具体 needs_confirmation。""",
     ]
     parts.append(f"本次恰好返回 {count} 个块。")
     if node.get("reuse") or ctx.get("reused"):

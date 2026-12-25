@@ -654,8 +654,8 @@ class Bridge:
             record = p.temporary.get(a.get("id"))
             if not record:
                 raise ValueError("这次临时探索已结束或不在当前项目。请重新探索。")
+            node = retain(p, record)
             with p.lock:
-                node = retain(p, record)
                 if p.info["current"] != node["id"] or p.info["paths"]["selection"]:
                     p.info["current"] = node["id"]
                     p.info["paths"]["selection"] = {}
@@ -690,13 +690,14 @@ class Bridge:
             p.cache.clear()
             folder = io.guard(p.root, ".workbench/runtime/.venv/Lib/site-packages")
             count = 0
-            if folder.exists():
-                for f in folder.rglob("*.pyc"):
-                    if f.parent.name == "__pycache__" and f.resolve().is_relative_to(
-                        folder
-                    ):
-                        f.unlink(missing_ok=True)
-                        count += 1
+            with runner.runtime_lock(p.runtime).write():
+                if folder.exists():
+                    for f in folder.rglob("*.pyc"):
+                        if f.parent.name == "__pycache__" and f.resolve().is_relative_to(
+                            folder
+                        ):
+                            f.unlink(missing_ok=True)
+                            count += 1
             return count
         if action == "folder" and not a.get("id"):
             os.startfile(p.root)

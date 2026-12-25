@@ -173,7 +173,7 @@ class Job:
         if line.startswith("修复脚本错误"):
             self.retry = line.partition("·")[2].strip()
             self.stage = line.replace("修复脚本错误", "AI 正在修复脚本")
-        elif line in ("已锁定方案与数据指纹", "准备独立的 Python 3.12 环境"):
+        elif line in ("已锁定方案与数据指纹", "准备项目共享的 Python 3.12 环境"):
             self.stage = "准备环境"
         elif line == "根据上次报错修复脚本":
             self.stage = "AI 正在修复上次脚本"

@@ -89,7 +89,7 @@ def _plan_prompt(ctx, mode):
 遵守用户指定的步数，否则按任务决定，字段校验、常规缺失处理和结果核对应并入相关计算，不要为了展示单独拆步。简单汇总可以一步完成，直接写清分组、分母和单位，不展开常识公式或无关假设。各层内容互补。简称通常 4 至 10 字，最多 12 字，参数写进详情。标题较长时另给步骤 short_title。
 只在有用时加步骤字段 risk、formula（LaTeX，无美元符号）、symbols（符号到含义的字典）。可独立复用的子操作写入 operations 数组，逐项给 title 和 detail。按需安排质量检查与图表，落实适用的用户偏好，写清字段、量纲、分组和用途。中间表本地缓存，不指定文件路径。
 可选 preview 用 {"op":"custom"} 或切实等价的 identity、eq(field,value)、range(field,min,max)、dropna(fields)、mean/median/sum/count(group字段名数组,field)、pivot(index,columns,field,aggregation为mean或median,levels为两个实际值数组,可选difference和row_count列名)。不确定则省略。
-仅需新增依赖时给 plan.packages 数组，每项含 name（PyPI 包名）和 purpose。“内置库”指工作台已安装的库，不等同于 Python 标准库。表格输入已加载为 DataFrame，不指定重读文件。内置 numpy pandas scipy scikit-learn statsmodels matplotlib pyarrow av soundfile networkx h5py pillow openpyxl pyreadstat。交互图由 Plotly.js 渲染，无需安装 plotly。""")
+context.environment.installed_packages 列出本项目已安装的 Python 包名和版本，含间接依赖。优先按这些版本设计，注意发行包名与 import 名可能不同。若环境尚未就绪，base_requirements 是将自动准备的基础依赖。已有可用包、基础依赖和标准库无需重复申请。仅需新增或变更版本时给 plan.packages 数组，每项含 name（PyPI 包名或包名==版本）和 purpose，用户确认后由工作台安装。表格输入已加载为 DataFrame，不指定重读文件。交互图由 Plotly.js 渲染，无需安装 plotly。""")
     if ctx.get("exploration", {}).get("available"):
         parts.append(
             "已有足够信息直接规划。仅当核实结果会改变方案或用户要求试算时用 probe，可根据上一轮结果继续核实。"

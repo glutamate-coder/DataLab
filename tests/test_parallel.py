@@ -1,4 +1,6 @@
+import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 from types import MethodType
@@ -176,7 +178,7 @@ def test_run_cards_follow_only_their_install_including_waiters(tmp_path, monkeyp
         raise RuntimeError("stop after simulated installation")
 
     monkeypatch.setattr(runner, "_install", install)
-    unrelated = runner.select_environment(p.runtime, ["idna"])
+    unrelated = tmp_path / "unrelated" / ".workbench/runtime"
     try:
         with runner._track_install(unrelated, ["idna"]):
             bridge._tasks.submit(p, first, [])
@@ -193,7 +195,7 @@ def test_run_cards_follow_only_their_install_including_waiters(tmp_path, monkeyp
             assert cards[first]["package"] == cards[waiting]["package"] == "numpy"
             assert cards[separate]["package"] == "pandas"
             assert set(cards[first]) == set(runner.InstallProgress([]).snapshot())
-            assert [i["extras"] for i in pulse["preparations"]] == [["idna"], []]
+            assert [i["extras"] for i in pulse["preparations"]] == [[]]
             assert bridge.cancel(waiting)
             cards = {j["id"]: j.get("preparation") for j in bridge.pulse()["jobs"]}
             assert cards[waiting] is None and cards[first]["package"] == "numpy"
@@ -209,7 +211,7 @@ def test_unrelated_install_never_leaks_into_a_run_card(tmp_path, monkeypatch):
     snapshots = []
 
     def run(worker, node_id, cancel, log, meter):
-        log("准备独立的 Python 3.12 环境")
+        log("准备项目共享的 Python 3.12 环境")
         runner.prepare(worker.runtime)
         # A separate installation starts after our preparation has already ended.
         with runner._track_install(worker.runtime, []):
@@ -406,4 +408,173 @@ def test_environment_selection_and_duration_history(tmp_path):
     assert runner.select_environment(p.runtime, []) == p.runtime
     a = runner.select_environment(p.runtime, ["patsy", "plotnine"])
     assert a == runner.select_environment(p.runtime, ["plotnine", "patsy"])
-    assert a != p.runtime and a != runner.select_environment(p.runtime, ["patsy==1.0"])
+    assert a == p.runtime == runner.select_environment(p.runtime, ["patsy==1.0"])
+
+
+def _distribution(runtime, name, version):
+    path = runtime / ".venv/Lib/site-packages" / f"{name}-{version}.dist-info"
+    path.mkdir(parents=True)
+    (path / "METADATA").write_text(
+        f"Name: {name}\nVersion: {version}\nSummary: PRIVATE_METADATA\n", "utf8"
+    )
+
+
+def test_model_sees_installed_distributions_not_lock_or_host(tmp_path):
+    from .scenarios import respond
+
+    _, p = setup(tmp_path)
+    _distribution(p.runtime, "numpy", "2.1.0")
+    _distribution(p.runtime, "custom-extra", "1.2.3")
+    (p.runtime / "uv.lock").write_bytes((runner.BASE / "uv.lock").read_bytes())
+    calls = []
+
+    def model(prompt, data):
+        ctx = data.get("context", data)
+        calls.append(ctx.get("environment", {}).get("installed_packages"))
+        assert "PRIVATE_METADATA" not in json.dumps(data)
+        return respond(prompt, data)
+
+    p.agent.ask = model
+    n = p.draft("提示是否有效")
+    expected = {"numpy": "2.1.0", "custom-extra": "1.2.3"}
+    assert calls == [expected]
+    assert p.snapshot()["packages"] == expected
+    _distribution(p.runtime, "new-package", "1.4")
+    p.chat(n["id"], "解释一下")
+    assert calls[-1] == {**expected, "new-package": "1.4"}
+
+
+def test_shared_runtime_readers_and_serialized_additions(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    calls = []
+    started, release = threading.Event(), threading.Event()
+
+    def sync(args, cwd, env, report):
+        calls.append(args[1])
+        if args[1] == "sync":
+            (runtime / ".venv/Lib/site-packages/numpy").mkdir(parents=True, exist_ok=True)
+        if args[1] == "lock" and not started.is_set():
+            started.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(runner, "_run_uv", sync)
+    runner.prepare(runtime)
+
+    def read():
+        runner.prepare(runtime)
+        with runner.use_environment(runtime):
+            return True
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        try:
+            with runner.use_environment(runtime):
+                assert pool.submit(read).result(3)
+                first = pool.submit(runner.prepare, runtime, ["lifelines"])
+                assert not started.wait(0.15)
+            assert started.wait(3)
+            second = pool.submit(runner.prepare, runtime, ["pingouin"])
+            later = pool.submit(read)
+            assert not second.done() and not later.done()
+            release.set()
+            first.result(5)
+            second.result(5)
+            assert later.result(5)
+        finally:
+            release.set()
+    runner.prepare(runtime)
+    assert json.loads((runtime / "approved.json").read_text("utf8")) == ["lifelines", "pingouin"]
+    assert calls == ["sync", "lock", "sync", "lock", "sync"]
+
+
+def test_replay_restores_shared_packages_even_after_failure(tmp_path, monkeypatch):
+    runtime, history = tmp_path / "runtime", tmp_path / "earlier"
+    history.mkdir()
+    versions = []
+
+    def sync(args, cwd, env, report):
+        if args[1] == "sync":
+            versions.append("old" if "# earlier" in (cwd / "uv.lock").read_text("utf8") else "current")
+            assert Path(env["UV_PROJECT_ENVIRONMENT"]) == runtime / ".venv"
+            (runtime / ".venv/Lib/site-packages/numpy").mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(runner, "_run_uv", sync)
+    runner.prepare(runtime, ["lifelines"])
+    current = (runtime / "uv.lock").read_bytes()
+    (history / "uv.lock").write_bytes(current + b"\n# earlier\n")
+    (history / "approved.json").write_text("[]", "utf8")
+    with pytest.raises(RuntimeError, match="worker failed"):
+        with runner.use_environment(runtime, snapshot=history):
+            assert versions == ["current", "old"]
+            raise RuntimeError("worker failed")
+    assert versions == ["current", "old", "current"]
+    assert (runtime / "uv.lock").read_bytes() == current
+    assert json.loads((runtime / "approved.json").read_text()) == ["lifelines"]
+    assert not (runtime / ".sync-pending").exists()
+
+
+def test_cancelled_writer_releases_waiting_readers(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    cancel = threading.Event()
+    calls = []
+    monkeypatch.setattr(runner, "_run_uv", lambda *args: calls.append(args))
+    with ThreadPoolExecutor(max_workers=2) as pool, runner.use_environment(runtime):
+        future = pool.submit(runner.prepare, runtime, ["addon"], cancel=cancel)
+        gate = runner.runtime_lock(runtime)
+        with gate.condition:
+            assert gate.condition.wait_for(lambda: gate.waiting, timeout=2)
+        cancel.set()
+        with pytest.raises(sandbox.Cancelled):
+            future.result(2)
+        assert pool.submit(runner.environment_info, runtime).result(2)["installed_packages"] == {}
+    assert not calls
+
+
+def test_new_pin_replaces_older_pin_without_losing_other_dependencies(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    monkeypatch.setattr(runner, "_run_uv", lambda *args: None)
+    runner.prepare(runtime, ["my-pkg==1.2", "second"])
+    runner.prepare(runtime, ["My_Pkg==2.0"])
+    runner.prepare(runtime, ["my-pkg"])
+    assert json.loads((runtime / "approved.json").read_text()) == ["My_Pkg==2.0", "second"]
+    with pytest.raises(ValueError):
+        runner.prepare(runtime, ["my-pkg==1.1", "My_Pkg==1.2"])
+
+
+def test_script_generation_uses_version_snapshot_when_another_job_installs(tmp_path, monkeypatch):
+    from .scenarios import respond
+
+    _, p = setup(tmp_path)
+    n = p.draft("提示是否有效")
+    versions = []
+
+    def sync(args, cwd, env, report):
+        if args[1] != "sync":
+            return
+        (p.runtime / ".venv/Lib/site-packages/numpy").mkdir(parents=True, exist_ok=True)
+        if not versions:
+            _distribution(p.runtime, "installed-at-start", "1.0")
+        else:
+            _distribution(p.runtime, "another-task", "2.0")
+        versions.append(True)
+
+    def model(prompt, data):
+        if "ordered_ops" in data:
+            sent.append(data["context"]["environment"]["installed_packages"])
+            raise ValueError("stop before execution")
+        return respond(prompt, data)
+
+    # Simulate an update between freezing the run and constructing its model input.
+    snapshot = runner.snapshot_environment
+
+    def install_after_snapshot(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        runner.prepare(p.runtime, ["another-task"])
+        return result
+
+    sent = []
+    monkeypatch.setattr(runner, "snapshot_environment", install_after_snapshot)
+    monkeypatch.setattr(runner, "_run_uv", sync)
+    p.agent.ask = model
+    p.run(n["id"], threading.Event(), lambda _: None, [])
+    assert sent == [{"installed-at-start": "1.0"}]
+    assert runner.packages(p.runtime) == {"installed-at-start": "1.0", "another-task": "2.0"}

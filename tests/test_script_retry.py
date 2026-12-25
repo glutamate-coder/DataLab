@@ -167,7 +167,7 @@ def test_cancel_while_generating_stops_retries(tmp_path, monkeypatch):
 def test_environment_errors_do_not_trigger_repair(tmp_path, monkeypatch):
     p, n, calls = setup(tmp_path, monkeypatch, lambda i, b: {"blocks": b})
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError("无法创建 AppContainer 身份")
 
     monkeypatch.setattr(runner, "execute", fail)

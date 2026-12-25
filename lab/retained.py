@@ -332,7 +332,7 @@ def retain(project, exploration):
         or not re.fullmatch("[0-9a-f]{16}", item["id"])
     ):
         raise ValueError("临时探索标识无效。")
-    with project.lock:
+    with runner.use_environment(project.runtime), project.lock:
         if project.readonly:
             raise ValueError(project.readonly)
         info = project.info

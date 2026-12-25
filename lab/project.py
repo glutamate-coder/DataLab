@@ -6,7 +6,6 @@ import copy
 import datetime as dt
 import json
 import re
-import shutil
 import sqlite3
 import threading
 import uuid
@@ -277,6 +276,7 @@ class Project:
         reference_catalog=None,
         local_only=False,
         preview_sample=False,
+        environment=None,
     ):
         cfg = self.agent.cfg.v
         bg = self.info["background"]
@@ -444,6 +444,7 @@ class Project:
         value = {
             **ctx.model_dump(),
             **adaptive.knowledge(self.info),
+            "environment": environment or runner.environment_info(self.runtime, cancel),
             "possibleJoins": {k: v for k, v in matches.items() if len(v) > 1},
             "record_scope": actual,
         }
@@ -595,7 +596,7 @@ class Project:
             first = self.agent.ask_with_preferences(
                 "explore",
                 inquiry.instructions(state, initial=True),
-                {**ctx, "exploration": state},
+                {**ctx, "exploration": state, "environment": runner.environment_info(self.runtime, cancel)},
             )
             updated = run.lookup(first, ctx)
             if updated is not None:
@@ -617,6 +618,7 @@ class Project:
                 **ctx,
                 "findings": state.pop("findings") + initial,
                 "exploration": state,
+                "environment": runner.environment_info(self.runtime, cancel),
             }
             reply = self.agent.ask_with_preferences(
                 "explore",
@@ -982,6 +984,7 @@ class Project:
         ctx = self.context(
             inputs,
             query=question + " " + request,
+            cancel=cancel,
             pictures=True,
             local_only=pending.get("local_only", False),
             preview_sample=sample_preview is not None,
@@ -1114,7 +1117,11 @@ class Project:
         )
         attempted = pending.get("request_info", {})
         while True:
-            ctx = {**ctx, "exploration": inquiry_run.request()}
+            ctx = {
+                **ctx,
+                "exploration": inquiry_run.request(),
+                "environment": runner.environment_info(self.runtime, cancel),
+            }
             proposal = planner.plan(ctx, question, request, prior)
             planner = self.agent
             inquiry_run.check()
@@ -1616,13 +1623,15 @@ class Project:
                 else None
             )
             inputs = self._checked_inputs(n)
-            emit("准备独立的 Python 3.12 环境")
+            emit("准备项目共享的 Python 3.12 环境")
             environment = runner.select_environment(self.runtime, extra, restore)
-            runner.prepare(environment, extra, restore=restore)
+            runner.prepare(environment, () if restore else extra, cancel=cancel)
             n["environment"] = environment.relative_to(self.root).as_posix()
-            for name in ["approved.json", "uv.lock", "pyproject.toml"]:
-                shutil.copyfile(environment / name, dest / name)
-            n["lock"] = io.sha(dest / "uv.lock")
+            n["lock"], execution_info = runner.snapshot_environment(
+                environment, dest, restore, cancel,
+                expected=previous.get("lock") if restore else None,
+                extras=extra,
+            )
             resume = n.get("resume")
             ref = (resume or {}).get("ref", n.get("reuse_ref"))
             if ref:
@@ -1648,9 +1657,16 @@ class Project:
             if not saved_script:
                 agent.require_enabled()
                 n["code_model"] = agent.cfg.v["model"]
+                if execution_info is None:
+                    # An old failed script may need a repair against its original versions.
+                    execution_info = runner.environment_info(
+                        environment, cancel, snapshot=dest, expected=n["lock"]
+                    )
                 ctx = {
                     **self.context(
                         n["inputs"],
+                        cancel=cancel,
+                        environment=execution_info,
                         references=n.get("references", []),
                         query=n["question"]
                         + " "
@@ -1722,6 +1738,8 @@ class Project:
                     meter,
                     collect,
                     start,
+                    snapshot=dest,
+                    expected=n["lock"],
                     **({"resumed": resumed} if resumed else {}),
                 )
                 if resume:
@@ -1852,6 +1870,7 @@ class Project:
                 self.context(
                     n["inputs"],
                     query=text,
+                    cancel=cancel,
                     pictures=True,
                     local_only=n.get("local_only", False),
                 )
@@ -1884,6 +1903,7 @@ class Project:
         for turn in range(11 + inquiry.MAX_LOOKUPS):
             if cancel and cancel.is_set():
                 raise Cancelled("已取消追问")
+            ctx["environment"] = runner.environment_info(self.runtime, cancel)
             if session:
                 ctx = {**ctx, "exploration": session.request()}
             if publish:
